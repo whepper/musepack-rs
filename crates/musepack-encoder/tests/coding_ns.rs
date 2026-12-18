@@ -162,12 +162,12 @@ fn check_case(case: &Case) {
         // SNR_comp after NS (meaningful bands only; bands above max_band are
         // uninitialised in the reference).
         let mut off = OFF_SNR_NS;
-        for band in 0..SUBBANDS {
+        for (band, &actual) in out.snr_comp_l.iter().enumerate() {
             let el = f32_at(b, off);
             off += 4;
             if band <= case.max_band {
                 assert_eq!(
-                    out.snr_comp_l[band].to_bits(),
+                    actual.to_bits(),
                     el.to_bits(),
                     "q{} frame {frame} SNR_comp_L[{band}] after NS",
                     case.quality
@@ -175,12 +175,12 @@ fn check_case(case: &Case) {
                 counts.2 += 1;
             }
         }
-        for band in 0..SUBBANDS {
+        for (band, &actual) in out.snr_comp_r.iter().enumerate() {
             let er = f32_at(b, off);
             off += 4;
             if band <= case.max_band {
                 assert_eq!(
-                    out.snr_comp_r[band].to_bits(),
+                    actual.to_bits(),
                     er.to_bits(),
                     "q{} frame {frame} SNR_comp_R[{band}] after NS",
                     case.quality
