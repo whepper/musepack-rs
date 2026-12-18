@@ -1,13 +1,20 @@
 [package]
 name = "musepack-encoder"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Safe-Rust Musepack SV8 encoder matching the frozen scalar reference corpus"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/whepper/musepack-rs"
 readme = "README.md"
-publish = false
+keywords = ["musepack", "mpc", "sv8", "audio", "encoder"]
+categories = ["multimedia::audio", "multimedia::encoding"]
+include = [
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE",
+    "/src/**/*.rs",
+]
 
 [dependencies]
 # Intentionally empty. The encoder is std-only, safe Rust, WASM-compatible, and

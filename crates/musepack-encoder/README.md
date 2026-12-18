@@ -61,7 +61,13 @@ the C sources at runtime.
   the permissively-licensed decoder crate.
 * **`musepack-rs` must never depend on this crate.** The dependency points
   one way only (from the standalone `musepack-tools` crate, which uses both).
-* `publish = false` while no publishing workflow is configured.
+* Published to crates.io as `musepack-encoder` under LGPL-2.1-or-later
+  starting at 0.2.0, in lockstep with `musepack-rs` and `musepack-tools` (0.1.0
+  under the `musepack-rs` name was the earlier legacy C-wrapper crate, now
+  yanked and not reusable). The packaged crate is restricted by `include` to
+  `Cargo.toml`, `README.md`, `LICENSE` and `src/**/*.rs`, so the frozen
+  `tests/data/` compatibility corpus stays in the repository and is not
+  shipped in the `.crate`.
 * This is the repository's chosen engineering treatment. It is **not** a legal
   conclusion: open questions (derivative-work status, static-link/WASM
   obligations, generated-table status) are tracked in open questions and must

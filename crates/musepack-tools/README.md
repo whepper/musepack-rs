@@ -21,8 +21,12 @@ of the legacy C Musepack tools (`codec/mpccut`, and the container half of
 
 ## Licensing treatment (engineering boundary, not legal advice)
 
-Source-derived from LGPL-2.1-or-later C sources → **LGPL-2.1-or-later**,
-`publish = false`. See `LICENSE` and the encoder crate README
+Source-derived from LGPL-2.1-or-later C sources → **LGPL-2.1-or-later**.
+Published to crates.io as `musepack-tools` starting at 0.2.0 in lockstep with
+`musepack-rs` and `musepack-encoder` (0.1.0 under the `musepack-rs` name was
+the earlier legacy C-wrapper crate, now yanked and not reusable); its
+dependencies carry matching `version = "0.2.0"` requirements alongside their
+path. See `LICENSE` and the encoder crate README
 (`crates/musepack-encoder/README.md`) for the full boundary. The crate was
 extracted from `whepper/musicpack-core` at commit
 `fec4caca7a4aabf40793fe449b16e225a484c40d`; provenance to the legacy

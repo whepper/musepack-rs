@@ -134,4 +134,5 @@ to `init`).
 * PCM crosses as a copied `Float32Array`; no zero-copy or buffer transfer is
   claimed.
 * Decoder only: no encoder, container tools, player, AudioContext, async
-  runtime, threads or MusicPack/MPAK code. `publish = false`.
+  runtime, threads or MusicPack/MPAK code. Intentionally unpublished at this
+  stage (`publish = false`) while tracking the 0.2.0 workspace version.

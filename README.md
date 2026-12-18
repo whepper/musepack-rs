@@ -119,7 +119,8 @@ decoder.close();
   bounded 4096-frame chunks; samples past the end clamp to EOF (position =
   playable length). No network refetch occurs.
 * PCM crosses as a copied `Float32Array` (no zero-copy/transfer claim).
-  Encoder and tools remain library-only; the crate is `publish = false`.
+  Encoder and tools remain library-only; this crate is intentionally unpublished
+  (`publish = false`), though it tracks the 0.2.0 workspace version.
 
 ## Provenance
 
@@ -171,7 +172,36 @@ Out of scope (left behind during extraction):
   tooling from the old core.
 * The MusicPack-coupled `musicpack-wasm` player/engine/policy bindings from the
   old core.
-* Publishing, Trusted Publishing or release workflows.
+
+## Publishing (crates.io)
+
+The native crates publish in **lockstep at 0.2.0**: `musepack-rs`
+(BSD-3-Clause), `musepack-encoder` and `musepack-tools` (LGPL-2.1-or-later),
+in dependency order `musepack-rs` → `musepack-encoder` → `musepack-tools`.
+`musepack-wasm` stays `publish = false` and is intentionally unpublished at
+this stage (it still tracks the 0.2.0 workspace version).
+
+* **Why 0.2.0, not 0.1.0:** version 0.1.0 under the `musepack-rs` name was the
+  earlier legacy C-wrapper crate. It is now yanked and is not reusable, so the
+  native workspace starts at 0.2.0.
+* **Encoder package contents:** `musepack-encoder`'s `include` allowlist ships
+  only `Cargo.toml`, `README.md`, `LICENSE` and `src/**/*.rs`; the ~9.6 MB
+  frozen `tests/data/` compatibility corpus stays in the repository and is not
+  in the `.crate`.
+* **Trusted Publishing:** `.github/workflows/release.yml` runs only on `v*` tag
+  pushes, checks that the tag equals the root `Cargo.toml` version, obtains a
+  short-lived crates.io token with `rust-lang/crates-io-auth-action@v1`
+  (job permissions `contents: read` + `id-token: write`), and publishes the
+  three crates in dependency order. Before each publish it queries the
+  crates.io API and skips any crate/version that already exists, so re-running
+  a tag is idempotent. It never publishes `musepack-wasm`.
+* **Trusted Publishing configuration:** owner `whepper`, repository
+  `musepack-rs`, workflow `release.yml`, no environment.
+* **Bootstrap and future releases:** the 0.2.0 release is bootstrapped from a
+  maintainer checkout via local `cargo login` (the crates must exist before
+  Trusted Publishing can be attached to this repository). For later releases,
+  bump the version in all four manifests and `Cargo.lock` in lockstep, commit,
+  tag the commit `vX.Y.Z`, and push the tag; the release workflow publishes.
 
 ## Build and test
 
@@ -198,4 +228,5 @@ during iteration.
 
 CI (`.github/workflows/ci.yml`) runs format, clippy, build, tests, doc tests,
 the wasm32 check/clippy, and the pinned wasm-bindgen build + Node smoke test
-(Node 22) on pushes to `main` and pull requests.
+(Node 22) on pushes to `main` and pull requests. Releases are published by
+`.github/workflows/release.yml` on `v*` tag pushes (see Publishing above).

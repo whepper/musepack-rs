@@ -48,6 +48,30 @@ license-aware.
   `whepper/musicpack` or its checkouts as part of work here; it is only
   historical provenance.
 
+## Publishing (crates.io)
+
+* All four crates share version `0.2.0` lockstep. The crates.io publish set is
+  `musepack-rs` (BSD-3-Clause), `musepack-encoder` and `musepack-tools`
+  (LGPL-2.1-or-later), published in dependency order `musepack-rs` →
+  `musepack-encoder` → `musepack-tools`. `musepack-wasm` stays `publish = false`
+  and is intentionally unpublished at this stage.
+* Why 0.2.0: 0.1.0 under the `musepack-rs` name was the earlier legacy
+  C-wrapper crate, now yanked and not reusable; the native workspace starts at
+  0.2.0.
+* Published path dependencies must keep a matching `version` field
+  (`musepack-tools` → `musepack-rs`/`musepack-encoder`, `musepack-wasm` →
+  `musepack-rs`). `musepack-encoder` packages only `Cargo.toml`, `README.md`,
+  `LICENSE` and `src/**/*.rs` via `include`; the frozen `tests/data/**` corpus
+  stays in the repo, untouched, and is never shipped in the `.crate`.
+* Releases use `.github/workflows/release.yml` on `v*` tag pushes only (the tag
+  must equal the root `Cargo.toml` version): crates.io Trusted Publishing via
+  `rust-lang/crates-io-auth-action@v1` (`id-token: write`), configured for
+  owner `whepper`, repo `musepack-rs`, workflow `release.yml`, no environment.
+  The 0.2.0 bootstrap is published from a local `cargo login` checkout; later
+  releases bump versions + `Cargo.lock` in lockstep, commit, tag `vX.Y.Z`, and
+  push the tag. The workflow checks crates.io and skips crate/version pairs
+  that already exist.
+
 ## Validation
 
 Targeted during iteration, then run the full gate once when work is complete:

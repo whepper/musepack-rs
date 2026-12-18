@@ -1,12 +1,14 @@
 [package]
 name = "musepack-wasm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "wasm-bindgen bindings for the native-Rust Musepack SV8 decoder"
 license = "BSD-3-Clause"
 repository = "https://github.com/whepper/musepack-rs"
 readme = "README.md"
+keywords = ["musepack", "mpc", "sv8", "audio", "wasm"]
+categories = ["multimedia::audio", "wasm"]
 publish = false
 
 [lib]
@@ -14,7 +16,7 @@ name = "musepack_wasm"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-musepack-rs = { path = "../.." }
+musepack-rs = { path = "../..", version = "0.2.0" }
 # Pinned to the exact wasm-bindgen CLI used by scripts/build-wasm.sh and CI.
 wasm-bindgen = "=0.2.128"
 # `Float32Array` return values and `Error` construction for the thin JS surface.
