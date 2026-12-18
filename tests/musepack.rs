@@ -1,5 +1,7 @@
 //! Direct Musepack decoder-seam tests: metadata, PCM, chunk equivalence, EOF.
 
+use std::path::{Path, PathBuf};
+
 use musepack_rs::Error;
 use musepack_rs::audio::musepack::{MpcDecoder, sv8};
 use musepack_rs::audio::{self, Codec};
@@ -134,4 +136,187 @@ fn malformed_and_truncated_inputs_error_cleanly() {
             let _ = decoder.read_f32(&mut buffer);
         }
     }
+}
+
+fn collect_mpc(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "mpc"))
+        .collect();
+    files.sort();
+    out.extend(files);
+}
+
+#[test]
+fn all_committed_mpc_fixtures_decode_without_block_bound_errors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect_mpc(&root.join("tests/fixtures/musepack"), &mut files);
+    let encoder_dir = root.join("crates/musepack-encoder/tests/data/encoder");
+    let tools_dir = root.join("crates/musepack-tools/tests/data/cut");
+    let have_encoder = encoder_dir.is_dir();
+    let have_tools = tools_dir.is_dir();
+    // In a packaged root crate the sibling workspace crates are absent; the
+    // sibling corpora are skipped there while the root fixtures still run.
+    collect_mpc(&encoder_dir, &mut files);
+    collect_mpc(&tools_dir, &mut files);
+
+    assert!(files.len() >= 6, "root decoder fixtures must be present");
+    if have_encoder {
+        assert!(
+            files.iter().any(|p| p
+                .file_name()
+                .is_some_and(|n| n == "q10-44100-multiblock.mpc")),
+            "encoder fixture corpus must be visible"
+        );
+    }
+    if have_tools {
+        assert!(
+            files
+                .iter()
+                .any(|p| p.starts_with(&tools_dir) && p.extension().is_some_and(|e| e == "mpc")),
+            "tools cut fixtures must be visible"
+        );
+    }
+
+    let mut decoded_files = 0usize;
+    for path in files {
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let info = sv8::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let channels = info.channels as usize;
+        let expected = info.length_samples() as usize;
+        let mut decoder = MpcDecoder::new(bytes)
+            .unwrap_or_else(|e| panic!("{}: open failed: {e}", path.display()));
+        let mut buffer = vec![0.0f32; 1152 * channels];
+        let mut frames = 0usize;
+        loop {
+            let n = decoder
+                .read_f32(&mut buffer)
+                .unwrap_or_else(|e| panic!("{}: decode failed: {e}", path.display()));
+            if n == 0 {
+                break;
+            }
+            assert!(
+                buffer[..n * channels].iter().all(|s| s.is_finite()),
+                "{}: non-finite PCM",
+                path.display()
+            );
+            frames += n;
+        }
+        if path.starts_with(&tools_dir) {
+            // Cutting at an exact AP-block boundary can omit the 481-sample
+            // synthesizer-delay tail the decoder needs beyond the declared
+            // length; the stream is still valid and must decode without any
+            // block-bound rejection (multi-aligned yields 73,247 frames for
+            // 73,728 declared).
+            assert!(
+                frames > 0 && frames <= expected,
+                "{}: decoded {frames}, expected at most {expected}",
+                path.display()
+            );
+        } else {
+            assert_eq!(
+                frames,
+                expected,
+                "{}: decoded length differs from stream info",
+                path.display()
+            );
+        }
+        decoded_files += 1;
+    }
+    assert!(decoded_files >= 6);
+}
+
+fn push_base128(out: &mut Vec<u8>, mut value: u64) {
+    let mut groups = Vec::new();
+    loop {
+        groups.push((value & 0x7f) as u8);
+        value >>= 7;
+        if value == 0 {
+            break;
+        }
+    }
+    groups.reverse();
+    for (i, byte) in groups.iter().enumerate() {
+        let cont = if i + 1 < groups.len() { 0x80 } else { 0 };
+        out.push(byte | cont);
+    }
+}
+
+fn split_ap_prefix(bytes: &[u8]) -> (Vec<u8>, usize) {
+    let info = sv8::parse(bytes).unwrap();
+    let offset = info.audio_offset.unwrap() as usize;
+    assert_eq!(&bytes[offset..offset + 2], b"AP");
+    (bytes[..offset].to_vec(), offset)
+}
+
+fn block_header(key: &[u8; 2], payload_len: usize) -> Vec<u8> {
+    // Solve `declared = payload_len + 2 + encoded_varint_len`.
+    let mut header_len = 0usize;
+    let mut encoded = Vec::new();
+    for _ in 0..8 {
+        let declared = payload_len as u64 + 2 + header_len as u64;
+        encoded.clear();
+        push_base128(&mut encoded, declared);
+        if encoded.len() == header_len {
+            break;
+        }
+        header_len = encoded.len();
+    }
+    let mut out = Vec::with_capacity(2 + encoded.len());
+    out.extend_from_slice(key);
+    out.extend_from_slice(&encoded);
+    out
+}
+
+#[test]
+fn declared_bounds_and_ap_truncation_error_cleanly() {
+    let bytes = fixture("sine44-q5.mpc");
+    let (prefix, _audio_offset) = split_ap_prefix(&bytes);
+
+    // Declared AP payload above INT32_MAX / 8 is rejected before any payload
+    // bytes are read or buffered, even though the file ends after the header.
+    let mut huge_ap = prefix.clone();
+    huge_ap.extend_from_slice(&block_header(b"AP", musepack_rs::decoder::MAX_AP_BYTES + 1));
+    let err = MpcDecoder::new(huge_ap)
+        .err()
+        .expect("oversized AP declared size");
+    assert!(err.0.contains("audio block exceeds"), "{err}");
+
+    // Non-audio blocks retain the legacy 61,173-byte cap.
+    let mut huge_header = prefix.clone();
+    huge_header.extend_from_slice(&block_header(
+        b"RG",
+        musepack_rs::decoder::MAX_BLOCK_BYTES + 1,
+    ));
+    let err = MpcDecoder::new(huge_header)
+        .err()
+        .expect("oversized header block");
+    assert!(err.0.contains("block exceeds"), "{err}");
+
+    // Truncating inside the AP payload opens (payload is streamed lazily) but
+    // surfaces a clean truncation error while decoding.
+    let blocks = sv8::audio_blocks(&bytes).unwrap();
+    let payload_offset = blocks[0].offset as usize;
+    let cut = payload_offset + (blocks[0].size as usize) / 2;
+    let mut decoder = MpcDecoder::new(bytes[..cut].to_vec()).expect("open truncated AP");
+    let channels = decoder.info().channels as usize;
+    let mut buffer = vec![0.0f32; 1152 * channels];
+    let mut saw_error = false;
+    loop {
+        match decoder.read_f32(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                assert!(e.0.contains("truncated"), "unexpected error: {e}");
+                saw_error = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_error, "truncated AP payload must error");
 }

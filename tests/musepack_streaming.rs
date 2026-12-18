@@ -7,6 +7,7 @@ mod support;
 use std::io::{self, Read};
 
 use musepack_rs::MpcDecoder;
+use musepack_rs::audio::musepack::sv8;
 use support::{json_string, sha256_hex};
 
 const FIXTURES: [&str; 6] = [
@@ -21,6 +22,14 @@ const FIXTURES: [&str; 6] = [
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!(
         "{}/tests/fixtures/musepack/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn encoder_fixture(name: &str) -> Vec<u8> {
+    let path = format!(
+        "{}/crates/musepack-encoder/tests/data/encoder/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -158,10 +167,74 @@ fn large_fixture_streams_with_a_bounded_buffer() {
     assert!(at_open < 4096, "header phase read {at_open} bytes");
     let pcm = decode_all(&mut decoder);
     assert!(!pcm.is_empty());
-    // The compressed member is never held whole; only one bounded block buffer
-    // exists (asserted by the decoder's `MAX_BLOCK_BYTES` cap at parse time).
+    // The compressed member is never held whole; non-audio blocks are capped
+    // by `MAX_BLOCK_BYTES` and AP payloads stream through `AP_CHUNK_BYTES`.
     assert!(decoder.bytes_consumed() <= size);
     assert!(decoder.buffered_block_bytes() <= musepack_rs::decoder::MAX_BLOCK_BYTES);
+}
+
+#[test]
+fn large_ap_fixture_streams_in_bounded_chunks_with_chunked_invariance() {
+    let bytes = encoder_fixture("q10-44100-multiblock.mpc");
+    let info = sv8::parse(&bytes).expect("parse q10 multiblock");
+    assert_eq!(info.length_samples(), 93_728);
+    assert!(info.block_pwr < 32);
+    let blocks = sv8::audio_blocks(&bytes).expect("audio blocks");
+    assert!(
+        blocks
+            .iter()
+            .any(|b| b.size > musepack_rs::decoder::MAX_BLOCK_BYTES as u64),
+        "q10 fixture must exercise an AP payload above MAX_BLOCK_BYTES"
+    );
+
+    let channels = info.channels as usize;
+    let mut want: Option<String> = None;
+    for &source_chunk in &[1usize, 17, 257, 4352, usize::MAX] {
+        let reader = ChunkedReader::new(bytes.clone(), source_chunk);
+        let mut decoder = MpcDecoder::from_reader(Box::new(reader)).expect("open q10");
+        let mut pcm = Vec::new();
+        let mut buffer = vec![0.0f32; 1152 * channels];
+        let mut max_buffered = 0usize;
+        loop {
+            let frames = decoder.read_f32(&mut buffer).expect("decode q10");
+            max_buffered = max_buffered.max(decoder.buffered_block_bytes());
+            if frames == 0 {
+                break;
+            }
+            pcm.extend_from_slice(&buffer[..frames * channels]);
+        }
+        assert_eq!(pcm.len() / channels, 93_728, "chunk {source_chunk}");
+        assert!(pcm.iter().all(|s| s.is_finite()), "chunk {source_chunk}");
+        assert!(
+            max_buffered <= musepack_rs::decoder::AP_CHUNK_BYTES,
+            "chunk {source_chunk}: buffered {max_buffered} bytes exceeds AP_CHUNK_BYTES"
+        );
+        assert!(decoder.bytes_consumed() <= bytes.len());
+        let digest = canonical(&pcm);
+        match &want {
+            Some(expected) => assert_eq!(&digest, expected, "chunk {source_chunk}"),
+            None => want = Some(digest),
+        }
+    }
+
+    // Caller-side `read_f32` chunk-size invariance on the same large-AP data.
+    let mut expected: Option<Vec<f32>> = None;
+    for &step in &[1usize, 7, 1152, 100_000] {
+        let mut decoder = MpcDecoder::new(bytes.clone()).expect("open q10");
+        let mut pcm = Vec::new();
+        let mut buffer = vec![0.0f32; step * channels];
+        loop {
+            let frames = decoder.read_f32(&mut buffer).expect("decode q10");
+            if frames == 0 {
+                break;
+            }
+            pcm.extend_from_slice(&buffer[..frames * channels]);
+        }
+        match &expected {
+            Some(want) => assert_eq!(&pcm, want, "read_f32 step {step}"),
+            None => expected = Some(pcm),
+        }
+    }
 }
 
 #[test]

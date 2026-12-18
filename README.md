@@ -33,8 +33,13 @@ let frames = decoder.read_f32(&mut pcm)?;
 ```
 
 * `MpcDecoder::from_reader` consumes the compressed member incrementally from a
-  `Box<dyn Read>`; it reads the header blocks at open and buffers at most one
-  bounded SV8 `AP` block payload (`MAX_BLOCK_BYTES`) afterwards.
+  `Box<dyn Read>`; it reads the header blocks at open and afterwards streams
+  SV8 `AP` audio payloads on demand in bounded `AP_CHUNK_BYTES` (4352-byte,
+  matching the reference `MAX_FRAME_SIZE`) chunks, so decoder memory is
+  independent of the `AP` payload size. Non-audio/header blocks remain bounded
+  by `MAX_BLOCK_BYTES` (`(65536 - 4352) - 11` = 61,173 bytes); declared `AP`
+  payloads are validated against the reference `INT32_MAX / 8` bound
+  (`MAX_AP_BYTES`) before any bytes are read.
 * `MpcDecoder::read_f32` writes caller-owned interleaved `f32` PCM and returns
   frames written (`Ok(0)` = clean EOF). Decoded PCM is bit-identical to the
   reference `libmpcdec` oracle across all six committed fixtures, including

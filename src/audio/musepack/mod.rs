@@ -21,9 +21,14 @@
 //! # Memory
 //!
 //! The decoder consumes the compressed stream **incrementally** from its
-//! `Read`: it buffers at most one SV8 block payload (`MAX_BLOCK_BYTES`, the
-//! reference demux bound) plus a tiny read scratch, independent of the member
-//! size. PCM memory is bounded by the caller's read buffer.
+//! `Read`. Non-audio/header blocks are buffered whole and bounded by
+//! `MAX_BLOCK_BYTES` (`(65536 - 4352) - 11`, the reference demux bound for
+//! non-`AP` blocks). Audio (`AP`) payloads are never buffered whole: they are
+//! streamed on demand through a bounded `AP_CHUNK_BYTES` (`MAX_FRAME_SIZE` =
+//! 4352) window, with declared sizes validated against the reference
+//! `INT32_MAX / 8` bound before reading. Decoder memory is therefore
+//! independent of member and AP payload size; PCM memory is bounded by the
+//! caller's read buffer.
 
 pub mod apev2;
 pub mod decoder;

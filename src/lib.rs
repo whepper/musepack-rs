@@ -24,7 +24,8 @@
 //!
 //! * `#![forbid(unsafe_code)]`, no FFI, no C dependencies, no `build.rs`.
 //! * `std`-only and `wasm32-unknown-unknown`-clean.
-//! * Streaming input: at most one bounded SV8 block payload is buffered.
+//! * Streaming input: non-audio SV8 blocks are bounded by `MAX_BLOCK_BYTES`;
+//!   audio (`AP`) payloads stream through a bounded `AP_CHUNK_BYTES` window.
 //! * No MusicPack domain, container-format policy or storage code lives here.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

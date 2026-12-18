@@ -29,12 +29,35 @@ pub const SYNTH_DELAY: u64 = 481;
 const V_MEM: usize = 2304;
 const V_SIZE: usize = V_MEM + 960;
 const MAX_BANDS: usize = 32;
-/// Maximum accepted size of one compressed SV8 block payload, in bytes.
+/// Maximum accepted size of one non-audio SV8 block payload (header/metadata
+/// or other non-`AP` block), in bytes.
 ///
-/// The reference demux rejects a block larger than `DEMUX_BUFFER_SIZE - 11`
-/// (`(65536 - 4352) - 11`). This bounds the streaming input buffer independent
-/// of the member size: at most one block is buffered at a time.
+/// The reference demux rejects a non-audio block larger than
+/// `DEMUX_BUFFER_SIZE - 11` (`(65536 - 4352) - 11`) because such blocks are
+/// materialised in the demux buffer. This cap is kept exactly for those
+/// blocks, bounding hostile header allocations independent of the member
+/// size. Audio (`AP`) blocks are **not** subject to this cap: they are
+/// streamed through the bounded [`AP_CHUNK_BYTES`] window instead (see
+/// [`MAX_AP_BYTES`] for their legitimate SV8 bound).
 pub const MAX_BLOCK_BYTES: usize = (65536 - 4352) - 11;
+/// Maximum accepted size of one SV8 audio (`AP`) block payload, in bytes.
+///
+/// The reference demux accepts audio blocks up to `INT32_MAX / 8`
+/// (268,435,455 bytes), the largest payload whose bit length fits the signed
+/// 32-bit `block_bits` counter. The declared size is validated against this
+/// bound before any payload byte is read or buffered.
+pub const MAX_AP_BYTES: usize = (i32::MAX / 8) as usize;
+/// Bounded audio payload streaming window, in bytes.
+///
+/// Matches the reference's `MAX_FRAME_SIZE` (4352): an `AP` block is never
+/// buffered whole. Its payload is read from the source in bounded chunks of
+/// at most this size as the bit reader advances, so decoder memory is
+/// independent of the declared or actual AP payload size. A small overlap is
+/// retained across refills to cover the bit reader's 16-bit lookahead.
+pub const AP_CHUNK_BYTES: usize = 4352;
+/// Previous-chunk bytes retained on an AP refill so a 16-bit lookahead that
+/// crosses the chunk boundary never loses unconsumed bits.
+const AP_CHUNK_OVERLAP: usize = 8;
 /// Synthesis window offsets (`synth_filter.c`).
 const SYNTH_OFFSETS: [usize; 16] = [
     0, 96, 128, 224, 256, 352, 384, 480, 512, 608, 640, 736, 768, 864, 896, 992,
@@ -42,15 +65,29 @@ const SYNTH_OFFSETS: [usize; 16] = [
 
 /// Bounded, incremental SV8 block reader over a caller-owned `Read`.
 ///
-/// Reads the `MPCK` magic and header blocks at construction, then exposes one
-/// audio (`AP`) block payload at a time in `block_buf`. No whole-stream
-/// buffering: only the current block is held (≤ [`MAX_BLOCK_BYTES`]).
+/// Reads the `MPCK` magic and non-audio header blocks at construction. A
+/// non-audio block is buffered whole and bounded by [`MAX_BLOCK_BYTES`].
+/// Audio (`AP`) blocks are never buffered whole: their payload is streamed
+/// on demand through the bounded `block_buf` window in chunks of at most
+/// [`AP_CHUNK_BYTES`]. No whole-stream buffering and no allocation
+/// proportional to a declared `AP` size.
 struct BlockReader {
     source: Box<dyn Read>,
+    /// Current bounded window: a non-audio block payload or the active AP
+    /// chunk (overlapping the previous chunk by at most
+    /// [`AP_CHUNK_OVERLAP`] bytes).
     block_buf: Vec<u8>,
     pending_ap: Option<usize>,
     /// Compressed bytes taken from `source` so far (diagnostics/tests).
     consumed: usize,
+    /// Declared payload length of the active AP block, in bytes.
+    ap_len: usize,
+    /// Absolute AP payload byte offset of `block_buf[0]`.
+    ap_base: usize,
+    /// Number of AP payload bytes loaded from `source` so far.
+    ap_loaded: usize,
+    /// Whether an AP block payload is currently being streamed.
+    ap_active: bool,
 }
 
 impl BlockReader {
@@ -60,6 +97,10 @@ impl BlockReader {
             block_buf: Vec::new(),
             pending_ap: None,
             consumed: 0,
+            ap_len: 0,
+            ap_base: 0,
+            ap_loaded: 0,
+            ap_active: false,
         }
     }
 
@@ -138,10 +179,17 @@ impl BlockReader {
         }
     }
 
+    /// Reads a non-audio (`SH`/`RG`/`EI`/other) block payload into the
+    /// bounded header buffer. The legacy `DEMUX_BUFFER_SIZE - 11` bound is
+    /// enforced here and only here.
     fn read_payload(&mut self, len: usize) -> Result<(), MusepackError> {
         if len > MAX_BLOCK_BYTES {
             return Err(MusepackError("SV8 block exceeds the accepted bound".into()));
         }
+        self.ap_active = false;
+        self.ap_len = 0;
+        self.ap_base = 0;
+        self.ap_loaded = 0;
         self.block_buf.resize(len, 0);
         if !Self::fill(&mut *self.source, &mut self.block_buf)? {
             return Err(MusepackError("truncated SV8 block payload".into()));
@@ -150,13 +198,104 @@ impl BlockReader {
         Ok(())
     }
 
-    /// Loads the next audio (`AP`) block payload into `block_buf`; returns
-    /// `false` at a clean stream end (`SE` or EOF at a block boundary).
+    /// Validates an AP declared length against the reference's legitimate SV8
+    /// bound (`INT32_MAX / 8`) before any payload bytes are touched.
+    fn check_ap_len(len: usize) -> Result<(), MusepackError> {
+        if len > MAX_AP_BYTES {
+            return Err(MusepackError(
+                "SV8 audio block exceeds the accepted bound".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Starts streaming an `AP` block payload of `len` bytes, loading only
+    /// the first bounded chunk.
+    fn begin_ap_block(&mut self, len: usize) -> Result<(), MusepackError> {
+        Self::check_ap_len(len)?;
+        self.ap_active = true;
+        self.ap_len = len;
+        self.ap_base = 0;
+        self.ap_loaded = 0;
+        self.block_buf.clear();
+        if len > 0 {
+            self.load_next_ap_chunk()?;
+        }
+        Ok(())
+    }
+
+    /// Refills the bounded AP window with the next chunk from `source`,
+    /// retaining up to [`AP_CHUNK_OVERLAP`] bytes from the previous chunk.
+    fn load_next_ap_chunk(&mut self) -> Result<(), MusepackError> {
+        let old_end = self.ap_loaded;
+        if old_end >= self.ap_len {
+            return Ok(());
+        }
+        let old_len = self.block_buf.len();
+        let keep = old_len.min(AP_CHUNK_OVERLAP);
+        let keep_base = old_end - keep;
+        if keep > 0 && old_len > keep {
+            self.block_buf.copy_within(old_len - keep.., 0);
+        }
+        self.block_buf.truncate(keep);
+        let max_new = AP_CHUNK_BYTES - keep;
+        let n = (self.ap_len - old_end).min(max_new);
+        self.block_buf.resize(keep + n, 0);
+        if !Self::fill(&mut *self.source, &mut self.block_buf[keep..])? {
+            return Err(MusepackError("truncated SV8 block payload".into()));
+        }
+        self.ap_base = keep_base;
+        self.ap_loaded = old_end + n;
+        self.consumed += n;
+        Ok(())
+    }
+
+    /// Consumes any unread tail of the active AP block before parsing the
+    /// next block header, matching the whole-block reader's consumption.
+    fn drain_ap(&mut self) -> Result<(), MusepackError> {
+        if !self.ap_active {
+            return Ok(());
+        }
+        while self.ap_loaded < self.ap_len {
+            self.load_next_ap_chunk()?;
+        }
+        self.ap_active = false;
+        self.ap_len = 0;
+        self.ap_base = 0;
+        self.ap_loaded = 0;
+        self.block_buf.clear();
+        Ok(())
+    }
+
+    /// Reads one bit at absolute `pos` within the active AP payload. Positions
+    /// at or past the declared AP end read as zero (the reference bit reader's
+    /// padding); the decoder still enforces its per-frame overrun check.
+    fn ap_bit(&mut self, pos: u64) -> Result<u32, MusepackError> {
+        let byte_idx = pos >> 3;
+        if !self.ap_active || byte_idx >= self.ap_len as u64 {
+            return Ok(0);
+        }
+        let byte_idx = byte_idx as usize;
+        while byte_idx >= self.ap_loaded {
+            self.load_next_ap_chunk()?;
+        }
+        if byte_idx < self.ap_base {
+            return Err(MusepackError(
+                "SV8 audio bit position moved outside the bounded window".into(),
+            ));
+        }
+        let byte = self.block_buf[byte_idx - self.ap_base];
+        Ok(((byte >> (7 - (pos & 7))) & 1) as u32)
+    }
+
+    /// Starts streaming the next audio (`AP`) block payload; returns `false`
+    /// at a clean stream end (`SE` or EOF at a block boundary).
     fn next_ap_block(&mut self) -> Result<bool, MusepackError> {
         if let Some(len) = self.pending_ap.take() {
-            self.read_payload(len)?;
+            self.begin_ap_block(len)?;
             return Ok(true);
         }
+        self.drain_ap()?;
         loop {
             let Some(key) = self.read_key()? else {
                 return Ok(false);
@@ -168,7 +307,7 @@ impl BlockReader {
             let len = usize::try_from(declared - header_len as u64)
                 .map_err(|_| MusepackError("SV8 block length overflows usize".into()))?;
             if &key == b"AP" {
-                self.read_payload(len)?;
+                self.begin_ap_block(len)?;
                 return Ok(true);
             }
             if &key == b"SE" {
@@ -255,6 +394,7 @@ impl MpcDecoder {
             let len = usize::try_from(declared - header_len as u64)
                 .map_err(|_| MusepackError("SV8 block length overflows usize".into()))?;
             if &key == b"AP" {
+                BlockReader::check_ap_len(len)?;
                 reader.pending_ap = Some(len);
                 break;
             }
@@ -344,7 +484,9 @@ impl MpcDecoder {
         self.reader.consumed
     }
 
-    /// Current size of the single bounded compressed-block buffer (bytes).
+    /// Current size of the bounded compressed buffer (bytes): a non-audio
+    /// block payload (≤ [`MAX_BLOCK_BYTES`]) or the active AP streaming
+    /// window (≤ [`AP_CHUNK_BYTES`]).
     pub fn buffered_block_bytes(&self) -> usize {
         self.reader.block_buf.len()
     }
@@ -375,76 +517,70 @@ impl MpcDecoder {
     // ---- bit reader (absolute MSB-first position) -------------------------
 
     #[inline]
-    fn bit(&self, pos: u64) -> u32 {
-        let byte = self
-            .reader
-            .block_buf
-            .get((pos >> 3) as usize)
-            .copied()
-            .unwrap_or(0);
-        ((byte >> (7 - (pos & 7))) & 1) as u32
+    fn bit(&mut self, pos: u64) -> Result<u32, MusepackError> {
+        self.reader.ap_bit(pos)
     }
 
-    fn read_bits(&mut self, n: u32) -> u32 {
+    fn read_bits(&mut self, n: u32) -> Result<u32, MusepackError> {
         let mut value = 0u32;
         for _ in 0..n {
-            value = (value << 1) | self.bit(self.bit_pos);
+            value = (value << 1) | self.bit(self.bit_pos)?;
             self.bit_pos += 1;
         }
-        value
+        Ok(value)
     }
 
-    fn peek16(&self) -> u32 {
+    fn peek16(&mut self) -> Result<u32, MusepackError> {
         let mut value = 0u32;
         for i in 0..16 {
-            value = (value << 1) | self.bit(self.bit_pos + i);
+            value = (value << 1) | self.bit(self.bit_pos + i)?;
         }
-        value
+        Ok(value)
     }
 
-    fn can_dec(&mut self, can: &CanRef) -> i32 {
-        let code = self.peek16();
+    fn can_dec(&mut self, can: &CanRef) -> Result<i32, MusepackError> {
+        let code = self.peek16()?;
         let mut idx = 0usize;
         while idx + 1 < can.table.len() && code < can.table[idx].0 as u32 {
             idx += 1;
         }
         let (_, length, value) = can.table[idx];
         if length == 0 {
-            return 0;
+            return Ok(0);
         }
         let delta = (code >> (16 - length)) as i32;
         let sym_index = ((value as i32 - delta) & 0xFF) as usize;
         self.bit_pos += length as u64;
-        can.sym[sym_index] as i32
+        Ok(can.sym[sym_index] as i32)
     }
 
-    fn log_dec(&mut self, max: u32) -> u32 {
+    fn log_dec(&mut self, max: u32) -> Result<u32, MusepackError> {
         if max == 0 {
-            return 0;
+            return Ok(0);
         }
         let index = (max - 1) as usize;
         if index >= LOG2.len() {
-            return 0;
+            return Ok(0);
         }
         let mut value = 0u32;
         if LOG2[index] > 1 {
-            value = self.read_bits((LOG2[index] - 1) as u32);
+            value = self.read_bits((LOG2[index] - 1) as u32)?;
         }
         if value >= LOG2_LOST[index] as u32 {
-            value = ((value << 1) | self.read_bits(1)) - LOG2_LOST[index] as u32;
+            value = ((value << 1) | self.read_bits(1)?) - LOG2_LOST[index] as u32;
         }
-        value
+        Ok(value)
     }
 
-    fn enum_dec(&mut self, k: u32, n: u32) -> u32 {
+    fn enum_dec(&mut self, k: u32, n: u32) -> Result<u32, MusepackError> {
         if k == 0 || n == 0 || k > 16 || n > 32 {
-            return 0;
+            return Ok(0);
         }
         let mut bits = 0u32;
         let length = tables::CNK_LEN[(k - 1) as usize][(n - 1) as usize];
-        let mut code = self.read_bits(length.saturating_sub(1) as u32);
+        let mut code = self.read_bits(length.saturating_sub(1) as u32)?;
         if code >= tables::CNK_LOST[(k - 1) as usize][(n - 1) as usize] {
-            code = ((code << 1) | self.read_bits(1))
+            code = ((code << 1) | self.read_bits(1)?)
                 - tables::CNK_LOST[(k - 1) as usize][(n - 1) as usize];
         }
         let mut kk = k as i32;
@@ -464,7 +600,7 @@ impl MpcDecoder {
                 break;
             }
         }
-        bits
+        Ok(bits)
     }
 
     fn random_int(&mut self) -> u32 {
@@ -512,7 +648,7 @@ impl MpcDecoder {
             };
             self.block_frames_left -= 1;
             self.read_bitstream_sv8(is_key)?;
-            let block_bits = self.reader.block_buf.len() as u64 * 8;
+            let block_bits = self.reader.ap_len as u64 * 8;
             if self.bit_pos > block_bits {
                 return Err(MusepackError("SV8 audio block overrun".into()));
             }
@@ -558,9 +694,9 @@ impl MpcDecoder {
     fn read_bitstream_sv8(&mut self, is_key: bool) -> Result<(), MusepackError> {
         let max_band = self.max_band;
         let max_used_band = if is_key {
-            self.log_dec((max_band + 1) as u32) as i32
+            self.log_dec((max_band + 1) as u32)? as i32
         } else {
-            let mut m = self.last_max_band + self.can_dec(&CAN_BANDS);
+            let mut m = self.last_max_band + self.can_dec(&CAN_BANDS)?;
             if m > 32 {
                 m -= 33;
             }
@@ -573,8 +709,8 @@ impl MpcDecoder {
 
         if max_used_band != 0 {
             let m = (max_used_band - 1) as usize;
-            self.res_l[m] = self.can_dec(&CAN_RES[0]);
-            self.res_r[m] = self.can_dec(&CAN_RES[0]);
+            self.res_l[m] = self.can_dec(&CAN_RES[0])?;
+            self.res_r[m] = self.can_dec(&CAN_RES[0])?;
             if self.res_l[m] > 15 {
                 self.res_l[m] -= 17;
             }
@@ -585,12 +721,12 @@ impl MpcDecoder {
             while n >= 0 {
                 let next = (n + 1) as usize;
                 let idx = (self.res_l[next] > 2) as usize;
-                self.res_l[n as usize] = self.can_dec(&CAN_RES[idx]) + self.res_l[next];
+                self.res_l[n as usize] = self.can_dec(&CAN_RES[idx])? + self.res_l[next];
                 if self.res_l[n as usize] > 15 {
                     self.res_l[n as usize] -= 17;
                 }
                 let idx = (self.res_r[next] > 2) as usize;
-                self.res_r[n as usize] = self.can_dec(&CAN_RES[idx]) + self.res_r[next];
+                self.res_r[n as usize] = self.can_dec(&CAN_RES[idx])? + self.res_r[next];
                 if self.res_r[n as usize] > 15 {
                     self.res_r[n as usize] -= 17;
                 }
@@ -604,10 +740,10 @@ impl MpcDecoder {
                         tot += 1;
                     }
                 }
-                let cnt = self.log_dec(tot);
+                let cnt = self.log_dec(tot)?;
                 let mut tmp = 0u32;
                 if cnt != 0 && cnt != tot {
-                    tmp = self.enum_dec(cnt.min(tot - cnt), tot);
+                    tmp = self.enum_dec(cnt.min(tot - cnt), tot)?;
                 }
                 if cnt * 2 > tot {
                     tmp = !tmp;
@@ -646,7 +782,7 @@ impl MpcDecoder {
                 cnt += 1;
             }
             if cnt >= 0 {
-                let tmp = self.can_dec(&CAN_SCFI[cnt as usize]);
+                let tmp = self.can_dec(&CAN_SCFI[cnt as usize])?;
                 if self.res_l[n] != 0 {
                     self.scfi_l[n] = tmp >> (2 * cnt);
                 }
@@ -683,20 +819,20 @@ impl MpcDecoder {
                     self.dscf_flag_r[n]
                 };
                 if dscf {
-                    scf[0] = self.read_bits(7) as i32 - 6;
+                    scf[0] = self.read_bits(7)? as i32 - 6;
                     dscf = false;
                 } else {
-                    let mut tmp = self.can_dec(&CAN_DSCF[1]);
+                    let mut tmp = self.can_dec(&CAN_DSCF[1])?;
                     if tmp == 64 {
-                        tmp += self.read_bits(6) as i32;
+                        tmp += self.read_bits(6)? as i32;
                     }
                     scf[0] = ((scf[2] - 25 + tmp) & 127) - 6;
                 }
                 for m in 0..2usize {
                     if (scfi << m) & 2 == 0 {
-                        let mut tmp = self.can_dec(&CAN_DSCF[0]);
+                        let mut tmp = self.can_dec(&CAN_DSCF[0])?;
                         if tmp == 31 {
-                            tmp = 64 + self.read_bits(6) as i32;
+                            tmp = 64 + self.read_bits(6)? as i32;
                         }
                         scf[m + 1] = ((scf[m] - 25 + tmp) & 127) - 6;
                     } else {
@@ -725,16 +861,21 @@ impl MpcDecoder {
                     continue;
                 }
                 if side == 0 {
-                    self.read_samples_band(res, n, true);
+                    self.read_samples_band(res, n, true)?;
                 } else {
-                    self.read_samples_band(res, n, false);
+                    self.read_samples_band(res, n, false)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn read_samples_band(&mut self, res: i32, band: usize, left: bool) {
+    fn read_samples_band(
+        &mut self,
+        res: i32,
+        band: usize,
+        left: bool,
+    ) -> Result<(), MusepackError> {
         // Local copy of the quantiser slots, then write back (mirrors the
         // reference's pointer switch over L/R).
         let mut q = [0i16; 36];
@@ -753,10 +894,10 @@ impl MpcDecoder {
                 let mut k = 0usize;
                 while k < 36 {
                     let kmax = k + 18;
-                    let cnt = self.can_dec(&CAN_Q1) as u32;
+                    let cnt = self.can_dec(&CAN_Q1)? as u32;
                     let mut idx = 0u32;
                     if cnt > 0 && cnt < 18 {
-                        idx = self.enum_dec(if cnt <= 9 { cnt } else { 18 - cnt }, 18);
+                        idx = self.enum_dec(if cnt <= 9 { cnt } else { 18 - cnt }, 18)?;
                     }
                     if cnt > 9 {
                         idx = !idx;
@@ -764,7 +905,7 @@ impl MpcDecoder {
                     while k < kmax {
                         q[k] = 0;
                         if (idx & (1 << 17)) != 0 {
-                            q[k] = ((self.read_bits(1) << 1) as i16) - 1;
+                            q[k] = ((self.read_bits(1)? << 1) as i16) - 1;
                         }
                         idx <<= 1;
                         k += 1;
@@ -777,7 +918,7 @@ impl MpcDecoder {
                 let mut idx = 2 * thres;
                 let mut k = 0usize;
                 while k < 36 {
-                    let tmp = self.can_dec(tables[(idx > thres) as usize]) as usize;
+                    let tmp = self.can_dec(tables[(idx > thres) as usize])? as usize;
                     q[k] = IDX50[tmp] as i16;
                     q[k + 1] = IDX51[tmp] as i16;
                     q[k + 2] = IDX52[tmp] as i16;
@@ -789,7 +930,7 @@ impl MpcDecoder {
                 let table = &CAN_Q_TABLE[1][(res - 3) as usize];
                 let mut k = 0usize;
                 while k < 36 {
-                    let sym = self.can_dec(table) as i16;
+                    let sym = self.can_dec(table)? as i16;
                     q[k] = sign4(sym & 0xF);
                     q[k + 1] = sign4((sym >> 4) & 0xF);
                     k += 2;
@@ -803,16 +944,16 @@ impl MpcDecoder {
                 ];
                 let mut idx = 2 * thres;
                 for slot in q.iter_mut() {
-                    *slot = self.can_dec(tables[(idx > thres) as usize]) as i16;
+                    *slot = self.can_dec(tables[(idx > thres) as usize])? as i16;
                     idx = (idx >> 1) + abs_i16(*slot) as u32;
                 }
             }
             9..=17 => {
                 for slot in q.iter_mut() {
                     // Reference: `(unsigned char) mpc_bits_can_dec(...)`.
-                    let mut value = (self.can_dec(&CAN_Q9UP) as u8) as i32;
+                    let mut value = (self.can_dec(&CAN_Q9UP)? as u8) as i32;
                     if res != 9 {
-                        value = (value << (res - 9)) | self.read_bits((res - 9) as u32) as i32;
+                        value = (value << (res - 9)) | self.read_bits((res - 9) as u32)? as i32;
                     }
                     value -= DC[res as usize];
                     *slot = value as i16;
@@ -825,6 +966,7 @@ impl MpcDecoder {
         } else {
             self.q_r[band] = q;
         }
+        Ok(())
     }
 
     /// `mpc_decoder_requantisierung`.
@@ -1307,13 +1449,16 @@ mod tests {
         assert!(d.reader.next_ap_block().unwrap(), "first audio block loads");
         let buf = d.reader.block_buf.clone();
         assert_eq!(d.bit_pos, 0);
-        assert_eq!(d.read_bits(8), buf[0] as u32);
-        assert_eq!(d.read_bits(4), (buf[1] >> 4) as u32);
-        assert_eq!(d.read_bits(4), (buf[1] & 0x0F) as u32);
-        assert_eq!(d.read_bits(16), ((buf[2] as u32) << 8) | buf[3] as u32);
+        assert_eq!(d.read_bits(8).unwrap(), buf[0] as u32);
+        assert_eq!(d.read_bits(4).unwrap(), (buf[1] >> 4) as u32);
+        assert_eq!(d.read_bits(4).unwrap(), (buf[1] & 0x0F) as u32);
+        assert_eq!(
+            d.read_bits(16).unwrap(),
+            ((buf[2] as u32) << 8) | buf[3] as u32
+        );
         // `peek16` does not advance the position.
         let before = d.bit_pos;
-        let peeked = d.peek16();
+        let peeked = d.peek16().unwrap();
         assert_eq!(d.bit_pos, before);
         assert_eq!(peeked, ((buf[4] as u32) << 8) | buf[5] as u32);
     }
@@ -1322,8 +1467,8 @@ mod tests {
     fn bit_reader_past_end_is_zero_and_terminates() {
         let mut d = MpcDecoder::new(fixture("sine32-q8.mpc")).unwrap();
         assert!(d.reader.next_ap_block().unwrap());
-        d.bit_pos = (d.reader.block_buf.len() as u64) * 8 + 100;
-        assert_eq!(d.read_bits(32), 0);
-        assert_eq!(d.peek16(), 0);
+        d.bit_pos = (d.reader.ap_len as u64) * 8 + 100;
+        assert_eq!(d.read_bits(32).unwrap(), 0);
+        assert_eq!(d.peek16().unwrap(), 0);
     }
 }
