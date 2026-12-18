@@ -15,7 +15,12 @@ name = "musepack_rs"
 path = "src/lib.rs"
 
 [workspace]
-members = [".", "crates/musepack-encoder", "crates/musepack-tools"]
+members = [
+    ".",
+    "crates/musepack-encoder",
+    "crates/musepack-tools",
+    "crates/musepack-wasm",
+]
 resolver = "3"
 
 [dev-dependencies]

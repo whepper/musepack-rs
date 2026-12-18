@@ -5,9 +5,12 @@ decoder, encoder and container tools extracted from
 [`whepper/musicpack-core`](https://github.com/whepper/musicpack-core) at commit
 `fec4caca7a4aabf40793fe449b16e225a484c40d`.
 
-There is no C, FFI, `build.rs`, `unsafe` production code, or runtime
-dependency on the legacy MusicPack C repository. Every crate is
-`std`-only, `#![forbid(unsafe_code)]`, and `wasm32-unknown-unknown`-clean.
+There is no C, hand-written FFI, `build.rs`, `unsafe` production code, or
+runtime dependency on the legacy MusicPack C repository. The decoder, encoder
+and tools crates are `std`-only; every crate keeps hand-written code under
+`#![forbid(unsafe_code)]` and is `wasm32-unknown-unknown`-clean. Only the thin
+`musepack-wasm` binding crate crosses into JavaScript via
+`wasm-bindgen`/`js-sys`.
 
 ## Crates
 
@@ -16,6 +19,7 @@ dependency on the legacy MusicPack C repository. Every crate is
 | `.` | `musepack-rs` (lib `musepack_rs`) | BSD-3-Clause | Root decoder crate: streaming SV8 audio decoder (`MpcDecoder`), `MusepackDecoder` + minimal `AudioDecoder` trait shape, SV8 container/metadata parser, APEv2 tag reader |
 | `crates/musepack-encoder` | `musepack-encoder` | LGPL-2.1-or-later | Safe-Rust `PCM → SV8` encoder (`MusepackEncoder`, `encode`/`encode_s32`), analysis filterbank, coding layers, scalar psychoacoustic model, SV8 block writers |
 | `crates/musepack-tools` | `musepack-tools` | LGPL-2.1-or-later | `mpccut`-equivalent SV8 container surgery (`cut`) on top of the encoder's block writers and the decoder's SV8 parser |
+| `crates/musepack-wasm` | `musepack-wasm` | BSD-3-Clause | Decoder-only `wasm-bindgen` bindings over root `musepack-rs` (`Decoder` class over owned bytes; info, chunked reads, reopen+skip seek) plus ESM wrapper/smoke under `wasm/` |
 
 ### Decoder (`musepack-rs`)
 
@@ -65,6 +69,53 @@ rebuilt seek table, then `ST`/`SE`. It replays the 12 committed reference
 CLIs (`mpcgain`, `mpcchap`, file-level `mpcdec`/`mpcenc`) are intentionally not
 ported.
 
+### WASM bindings and JS wrapper (`musepack-wasm`)
+
+`crates/musepack-wasm` exposes the generic root SV8 decoder over
+`wasm-bindgen` (no MusicPack domain, player, MPAK or encoder/tools code). The
+generated glue/wasm build output goes to gitignored `dist/wasm/` and is never
+committed. Build and test with Node >= 18:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.128 --locked
+
+./scripts/build-wasm.sh
+node wasm/smoke.mjs
+```
+
+Browser/worker usage (the wrapper lives at `wasm/musepack.js`):
+
+```js
+import { init, MusepackDecoder, decodeUrl } from './wasm/musepack.js';
+
+await init(); // browser URL/fetch; Node: await init(wasmBytes)
+const decoder = await decodeUrl('/track.mpc'); // whole plain file acquired first
+console.log(decoder.info); // { sampleRate, channels, streamVersion, lengthSamples, totalSamples, begSilence, durationSeconds }
+const pcm = decoder.decodeAll(); // newly allocated Float32Array (interleaved f32)
+const chunk = decoder.readFrames(1152); // Float32Array; empty at EOF
+decoder.seekSample(44100); // returns resulting position; O(n) reopen+skip
+decoder.close();
+
+// Raw bytes: new MusepackDecoder(mpcUint8Array)
+```
+
+* `wasm/range.mjs` provides generic plain-file acquisition:
+  `fetchBytes(url, { chunkSize, headers, signal, fetch })` assembles a file with
+  HTTP `Range` requests when the server returns `206` and a usable
+  `Content-Range` total, and falls back to a plain fetch on `200` or an unusable
+  range response. `decodeUrl` uses it (or `{ plain: true }` for one plain GET).
+* **Whole-buffer / acquire-then-decode:** the Rust decoder is synchronous over
+  `Read`; all `.mpc` bytes must be resident in WASM memory before decoding, and
+  `decodeUrl` only acquires/assembles that buffer. There is no async streaming
+  across the wasm-bindgen FFI.
+* **Seek is CPU O(n):** native `MpcDecoder` has no seek, so `seekSample`
+  reopens a fresh decoder from the owned bytes and decodes/discards frames in
+  bounded 4096-frame chunks; samples past the end clamp to EOF (position =
+  playable length). No network refetch occurs.
+* PCM crosses as a copied `Float32Array` (no zero-copy/transfer claim).
+  Encoder and tools remain library-only; the crate is `publish = false`.
+
 ## Provenance
 
 * **Extraction source:** `whepper/musicpack-core` at
@@ -85,6 +136,8 @@ ported.
 ## Licensing boundaries
 
 * Root `musepack-rs` is **BSD-3-Clause**; see root `LICENSE`.
+* `crates/musepack-wasm` is **BSD-3-Clause** (see its `LICENSE`), binding only
+  the root decoder; it must not depend on the LGPL encoder/tools crates.
 * `crates/musepack-encoder` and `crates/musepack-tools` are
   **LGPL-2.1-or-later**, source-derived from the legacy LGPL-2.1-or-later C
   encoder and `mpccut`; each crate carries its own `LICENSE`, and existing
@@ -99,19 +152,20 @@ ported.
 
 ## Scope and exclusions
 
-In scope: native-Rust Musepack SV8 decoding, encoding, container cutting and
-the minimum supporting APEv2/PCM seam.
+In scope: native-Rust Musepack SV8 decoding, encoding, container cutting,
+decoder-only WASM bindings + ESM wrapper, and the minimum supporting APEv2/PCM
+seam.
 
 Out of scope (left behind during extraction):
 
 * All MusicPack domain code: `.mpack`/MPAK containers, manifests, identity,
   validation, storage, lyrics, player, policy, engine/host, server, web and
-  authoring applications.
+  authoring applications. The WASM package is a generic decoder over plain
+  `.mpc` bytes only.
 * WAV/FLAC decoders, loudness metering, waveform accumulation and package
   tooling from the old core.
-* The MusicPack-coupled `musicpack-wasm` crate. The extracted crates are
-  WASM-compilation-clean, but no new WASM binding/wrapper package is included
-  yet (follow-up).
+* The MusicPack-coupled `musicpack-wasm` player/engine/policy bindings from the
+  old core.
 * Publishing, Trusted Publishing or release workflows.
 
 ## Build and test
@@ -123,9 +177,13 @@ cargo test --workspace --doc --locked
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# WASM compilation check (no bindings; library targets only)
+# WASM workspace check (all crates, including the bindings crate)
 cargo check --workspace --target wasm32-unknown-unknown --locked
 cargo clippy --workspace --target wasm32-unknown-unknown --locked -- -D warnings
+
+# WASM bindings build + Node smoke test (wasm-bindgen CLI 0.2.128, Node >= 18)
+./scripts/build-wasm.sh
+node wasm/smoke.mjs
 ```
 
 `Cargo.lock` is committed for reproducible CI. The full workspace test suite
@@ -133,5 +191,6 @@ includes the frozen encoder corpus and takes noticeably longer than the
 decoder/tools tests; targeted runs (`cargo test -p musepack-rs`, etc.) are fine
 during iteration.
 
-CI (`.github/workflows/ci.yml`) runs format, clippy, build, tests, doc tests
-and the wasm32 check on pushes to `main` and pull requests.
+CI (`.github/workflows/ci.yml`) runs format, clippy, build, tests, doc tests,
+the wasm32 check/clippy, and the pinned wasm-bindgen build + Node smoke test
+(Node 22) on pushes to `main` and pull requests.

@@ -8,14 +8,19 @@ license-aware.
 
 ## Hard invariants
 
-* **No unsafe / FFI / C.** No `unsafe` in production crates (every crate has
-  `#![forbid(unsafe_code)]`), no C or `.c`/`.h` files, no `build.rs`, no
-  `extern "C"`, no bindgen, no FFmpeg, no C dependencies, and no subprocess
-  calls in production or tests. Do not reintroduce the removed legacy C oracle
-  extractor tools.
-* **No new runtime dependencies without review.** The crates are `std`-only
-  (the encoder/decoder tests use `sha2` as a dev-dependency only). Keep every
-  workspace crate compiling for `wasm32-unknown-unknown`.
+* **No unsafe / FFI / C.** No `unsafe` in hand-written production code (every
+  crate has `#![forbid(unsafe_code)]`, including `musepack-wasm`), no C or
+  `.c`/`.h` files, no `build.rs`, no `extern "C"`, no bindgen, no FFmpeg, no C
+  dependencies, and no subprocess calls in production or tests. Do not
+  reintroduce the removed legacy C oracle extractor tools. The only FFI-ish
+  boundary is `wasm-bindgen`/`js-sys` inside `crates/musepack-wasm`.
+* **No new runtime dependencies without review.** Root `musepack-rs` and the
+  encoder/tools crates are `std`-only (the encoder/decoder tests use `sha2` as
+  a dev-dependency only). `wasm-bindgen` (pinned to the exact CLI version used
+  by `scripts/build-wasm.sh` and CI, currently `=0.2.128`) and `js-sys` are
+  allowed **only** in `crates/musepack-wasm`; keep every workspace crate
+  compiling for `wasm32-unknown-unknown`. Generated `dist/` build output is
+  gitignored and must never be committed.
 * **Frozen encoder compatibility corpus is untouchable.** Never edit,
   regenerate or re-freeze manifests, expected bytes, `.mpc` streams, oracle
   text/dumps or fixture generators to accommodate a Rust change. This covers
@@ -26,11 +31,14 @@ license-aware.
   `tests/data/musepack_oracle.jsonl`. Preserve encoder numerical semantics,
   tables, evaluation order, state ownership and no-FMA/no-fast-math behaviour.
 * **Licensing boundaries.** Root `musepack-rs` is BSD-3-Clause (root
-  `LICENSE`). `crates/musepack-encoder` and `crates/musepack-tools` are
-  source-derived LGPL-2.1-or-later; keep their `LICENSE` files, attribution
-  and SPDX/copyright headers intact. Never move source-derived encoder/tools
-  logic into the permissively-licensed root crate. The root decoder must not
-  depend on the encoder; `musepack-tools` may depend on both.
+  `LICENSE`). `crates/musepack-wasm` is a BSD-3-Clause binding crate over the
+  root decoder (it carries its own BSD `LICENSE`) and must depend only on
+  `musepack-rs` plus `wasm-bindgen`/`js-sys`, never on encoder/tools.
+  `crates/musepack-encoder` and `crates/musepack-tools` are source-derived
+  LGPL-2.1-or-later; keep their `LICENSE` files, attribution and
+  SPDX/copyright headers intact. Never move source-derived encoder/tools logic
+  into the permissively-licensed root or wasm crates. The root decoder must
+  not depend on the encoder; `musepack-tools` may depend on both.
 * **No MusicPack domain re-entry.** Do not bring back `.mpack`/MPAK formats,
   manifests, validation, storage, identity, lyrics, player, policy,
   engine/host, server, web or author code, WAV/FLAC/loudness/waveform code, or
@@ -51,7 +59,17 @@ cargo build --workspace --all-targets --locked
 cargo test --workspace --locked
 cargo test --workspace --doc --locked
 cargo check --workspace --target wasm32-unknown-unknown --locked
+cargo clippy --workspace --target wasm32-unknown-unknown --locked -- -D warnings
+
+# WASM bindings build + Node >= 18 smoke (pinned wasm-bindgen CLI 0.2.128)
+./scripts/build-wasm.sh
+node wasm/smoke.mjs
 ```
+
+`wasm-bindgen` CLI must match the crate pin (`=0.2.128`):
+`cargo install wasm-bindgen-cli --version 0.2.128 --locked`. Generated
+`dist/` output stays untracked; the smoke test also exercises the generic
+plain-file HTTP Range/plain-fetch helper against a local `node:http` server.
 
 Relevant frozen-corpus gates (included in `cargo test --workspace`):
 

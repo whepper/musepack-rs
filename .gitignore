@@ -2,5 +2,8 @@
 /target
 **/*.rs.bk
 
+# Generated wasm-bindgen output (scripts/build-wasm.sh)
+/dist
+
 # Editor / OS noise
 .DS_Store

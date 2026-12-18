@@ -32,7 +32,7 @@ jobs:
         run: cargo test --workspace --doc --locked
 
   wasm:
-    name: wasm32-unknown-unknown check
+    name: wasm32 check, bindings build & smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,3 +44,12 @@ jobs:
         run: cargo check --workspace --target wasm32-unknown-unknown --locked
       - name: Clippy (wasm32-unknown-unknown)
         run: cargo clippy --workspace --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Install pinned wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.128 --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build WASM bindings (web target)
+        run: ./scripts/build-wasm.sh
+      - name: Node WASM smoke test
+        run: node wasm/smoke.mjs
