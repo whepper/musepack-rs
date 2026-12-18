@@ -6,7 +6,6 @@ rust-version = "1.85"
 description = "Native-Rust Musepack SV8 decoder with streaming PCM output and APEv2 tag reading"
 license = "BSD-3-Clause"
 repository = "https://github.com/whepper/musepack-rs"
-homepage = "https://github.com/whepper/musepack-rs"
 readme = "README.md"
 keywords = ["musepack", "mpc", "sv8", "audio", "decoder"]
 categories = ["multimedia::audio", "parser-implementations"]

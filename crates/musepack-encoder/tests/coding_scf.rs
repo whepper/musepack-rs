@@ -111,28 +111,28 @@ fn check_case(case: &Case) {
         }
 
         let mut off = OFF_SNR;
-        for band in 0..SUBBANDS {
+        for (band, &actual) in out.snr_comp_l.iter().enumerate() {
             let el = read_f32(b, off);
             off += 4;
             if band > case.max_band {
                 continue;
             }
             assert_eq!(
-                out.snr_comp_l[band].to_bits(),
+                actual.to_bits(),
                 el.to_bits(),
                 "q{} frame {frame} SNR_comp_L[{band}]",
                 case.quality
             );
             compared += 1;
         }
-        for band in 0..SUBBANDS {
+        for (band, &actual) in out.snr_comp_r.iter().enumerate() {
             let er = read_f32(b, off);
             off += 4;
             if band > case.max_band {
                 continue;
             }
             assert_eq!(
-                out.snr_comp_r[band].to_bits(),
+                actual.to_bits(),
                 er.to_bits(),
                 "q{} frame {frame} SNR_comp_R[{band}]",
                 case.quality

@@ -6,7 +6,6 @@ rust-version = "1.85"
 description = "Safe-Rust Musepack SV8 encoder matching the frozen scalar reference corpus"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/whepper/musepack-rs"
-homepage = "https://github.com/whepper/musepack-rs"
 readme = "README.md"
 publish = false
 
