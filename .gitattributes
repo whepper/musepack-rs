@@ -1,0 +1,9 @@
+# Byte-stability for committed test fixtures and binary assets.
+#
+# The decoder oracle, MPC streams and f32le dumps are compared byte-for-byte on
+# every platform, so they must check out without CRLF conversion.
+/tests/**/data/**         -text
+/tests/fixtures/**        -text
+/crates/**/tests/data/**  -text
+*.mpc                     -text
+*.f32le                   -text

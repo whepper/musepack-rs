@@ -1,0 +1,32 @@
+[package]
+name = "musepack-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Native-Rust Musepack SV8 decoder with streaming PCM output and APEv2 tag reading"
+license = "BSD-3-Clause"
+repository = "https://github.com/whepper/musepack-rs"
+homepage = "https://github.com/whepper/musepack-rs"
+readme = "README.md"
+keywords = ["musepack", "mpc", "sv8", "audio", "decoder"]
+categories = ["multimedia::audio", "parser-implementations"]
+
+[lib]
+name = "musepack_rs"
+path = "src/lib.rs"
+
+[workspace]
+members = [".", "crates/musepack-encoder", "crates/musepack-tools"]
+resolver = "3"
+
+[dev-dependencies]
+# Test-only: SHA-256 over committed oracle PCM bytes and fixture checks.
+sha2 = "0.10"
+
+[profile.dev.package.musepack-rs]
+opt-level = 2
+
+# The encoder's frozen corpus is numerically heavy; opt-level 3 keeps the gate
+# fast without changing semantics (no fast-math, no FP contraction).
+[profile.dev.package.musepack-encoder]
+opt-level = 3

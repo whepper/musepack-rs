@@ -1,0 +1,142 @@
+# Psychoacoustic oracle (Phase 15F)
+
+Frozen reference data for the scalar psychoacoustic model. Generated upstream
+by the legacy C `extract_psy_oracle.c` (not shipped in this repository), which
+links the reference `libmpcpsy.a` and calls the production
+`Init_Psychoakustik`, `SetQualityParams`, `Init_Psychoakustiktabellen`,
+`Psychoakustisches_Modell`, `RaiseSMR`, `MS_LR_Entscheidung`,
+`TransientenCalc`, `PowSpec*`, `PolarSpec1024`, `rdft` and `Init_FastMath` with
+the scalar spectrum kernels forced. The C reference is never modified, and no
+Rust test invokes it.
+
+## Reference provenance
+
+* reference revision `05d97a5` (`musicpack` HEAD
+  `d687b645760c68cca2d1cb36ab586db0092ff0b3`);
+* Apple clang 21, arm64, `-O0`, `-ffp-contract=off`;
+* `FAST_MATH` + `CVD_FASTLOG`;
+* scalar psychoacoustic kernels (`mpc_psy_set_impl(MPC_PSY_SCALAR)`).
+
+The upstream extraction tool was removed from this repository as legacy C
+oracle tooling; it is not built by Cargo and no test invokes C. The reference
+environment record above is retained as provenance.
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `manifest.txt` | one line per model case: `name config qual rate frames max_band ms_mode cvd ns_order min_smr bytes` |
+| `<config>_<case>.f32le` | model outputs, `2374` little-endian `f32` per frame |
+| `ms_<config>_k<n>.txt` | `MS_LR_Entscheidung` sub-oracle (hex bit patterns) |
+| `math.txt` | `FAST_MATH` primitives (hex bit patterns / integer values) |
+| `rdft2048.txt`, `cepstrum2048.txt` | FFT primitives |
+| `powspec{256,1024,2048}_k<n>.txt`, `polar1024_k<n>.txt` | windowed spectra |
+| `kernels.txt`, `psy_<config>.txt` | frozen numerical tables (hex bit patterns) |
+| `psy_bases.txt` | J.2 ATH base arrays: `4 rates x 10 EarModelFlags x 512` `f64` words (16 hex digits each) |
+| `psy_q<qual>-<rate>.txt` (fractional `<qual>`) | J.2 fractional table oracles, same layout as the integer dumps |
+| `fractional_params.txt` | J.2 `params` oracle: one C-generated line per fractional quality (hex bit patterns) |
+
+## J.2: ATH bases and fractional oracles
+
+`psy_bases.txt` freezes the only libm-heavy, quality-dependent part of the
+reference psychoacoustic path: for each `(sample rate, EarModelFlag)` pair it
+stores `512` `f64` values of `tmp` **inside** `psy_tab.c`'s
+`Ruhehoerschwelle`, captured after the `EarModelFlag` roll-off subtraction and
+**before** `mind(tmp, Ltq_max)` / `+= Ltq_offset - 23` / `POW10`. The flag set
+(`300,400,430,440,550,560,570,580,590,599`) is derived by the extractor from
+the profile rows themselves. The remaining tail steps depend only on values
+derived from the discrete profile row (`(int)Ltq_offset`, `(int)Ltq_max`), so
+the deterministic Rust path in `src/psy/computed.rs` reconstructs `fftLtq`,
+`partLtq` and `invLtq` for **any** finite `f32` quality from these bases.
+
+Upstream regeneration (historical; extractor not shipped here):
+
+```sh
+/tmp/extract_psy_oracle bases .       # rewrites psy_bases.txt
+/tmp/extract_psy_oracle selfcheck .   # must report 67/67 (44 integer + 23 fractional)
+python3 tools/gen_psy_tables.py       # transcribes bases into src/psy/frozen.rs (append-only)
+cargo fmt
+```
+
+`selfcheck` re-reads the **written** `psy_bases.txt`, applies the tail, and
+requires bit equality with the live production
+`Init_Psychoakustiktabellen` output for all `44` integer configs plus the `23`
+fractional oracle pairs — the production equivalent of the J.2 experiment's
+reconstruction check.
+
+The `psy_q<qual>-<rate>.txt` fractional dumps (produced by `frac` mode; never
+inputs to `gen_psy_tables.py`, whose `CONFIGS` list stays the44 integers) are
+committed test oracles: `psy::computed`'s unit tests require the computed
+tables to match them bit-for-bit, and `fractional_params.txt` pins the C
+profile-selection/interpolation bits consumed by `tests/encoder_fractional.rs`.
+
+### Model record layout (per frame, all `f32le`)
+
+```text
+SMR_L(32) SMR_R(32) SMR_M(32) SMR_S(32)
+SMRr_L(32) SMRr_R(32) SMRr_M(32) SMRr_S(32)   # after RaiseSMR
+TransientL(19) TransientR(19) Transient(32)
+ANSspec_L(512) ANSspec_R(512) ANSspec_M(512) ANSspec_S(512)
+```
+
+Total `2374` values per frame. Only bands `0..=Max_Band` are reference-defined
+for `SMR*`; bands above `Max_Band` are left untouched by the reference and are
+**not** compared. `MS_Flag` beyond `Max_Band` is likewise undefined and not
+compared.
+
+### Configurations
+
+Model-case configs (the `<config>_<case>.f32le` records and
+`ms_<config>_k<n>.txt` sub-oracles): `q4-44100`, `q5-44100`, `q6-44100`,
+`q7-44100`, `q5-48000`, `q5-37800`, `q5-32000`. PCM cases: silence, impulse,
+constant, alternating, sine, multitone, lowfreq, highfreq, noise, transient,
+stereo_same, stereo_diff, left_only, right_only, phase_invert, ramp — three
+consecutive frames each.
+
+The frozen numerical **table** dumps `psy_<config>.txt` are wider than the
+model cases: since the J.1 integer-parity slice they cover **all 44 integer
+configurations** (quality `0..=10` × 44100/48000/37800/32000 Hz), which
+`tools/gen_psy_tables.py` transcribes into `src/psy/frozen.rs`. The model
+cases intentionally stay at the original seven configurations.
+
+PCM generation is deterministic: a continuous stream windowed exactly like
+`mpcenc` (`[g[f·1152]]·448 ++ g[f·1152 .. f·1152+1152]`, `M/S = (L±R)/2`), and
+the noise cases use the exact LCG `s = s·1664525 + 1013904223`.
+
+## Frozen tables
+
+`src/psy/frozen.rs` and `src/psy/cvd_tables.rs` are generated from
+`kernels.txt`, `psy_<config>.txt` and `cvd.c`. SHA-256:
+
+```text
+frozen.rs    7fabff2c8bed1f3a628565b9238649b1075be1b3ba303a92aeb7c34d54cc00a2
+cvd_tables.rs c84a5845fb9c4ac0205b8b60d5e08e05a462b9e614dcd378f6324774db5da020
+```
+
+Fixture checksums:
+
+```text
+kernels.txt      b57cc5dc060ab67865bdf36d0a8df7afb8d236dc565f19400e9dccfa07fe85e9
+manifest.txt     658b5157789553482ffeebcd42ca1a88b9d73dc8c748fa877ea9734bb470ac0d
+math.txt         daf80d2de86134b1362f838555c9205760ac13a3e1d69c56d052e24526dbc3d8
+rdft2048.txt     cb50703acf726968cedcd90eeefc2e3e133586798cae80d4d48ee315e971e1c8
+cepstrum2048.txt bc121a15412f628927657613ac83ad926e0bf8a9fe94ed552bf0fe3eea94e4ea
+model *.f32le    1bcb77ea1637641af406601c69de69dbdbf8796d5ced08935c29ecb1cc76fc0f
+ms_*.txt         f0bfdb37674eb4d94f171c1293f5d5f18f4046ae57719f0dcacbc12946780842
+```
+
+## Numerical discoveries
+
+* `pow(10.0, x)` must be the generic `pow`; LLVM can lower a literal base ten
+  to `exp10`, which is not bit-identical to the reference.
+* The frozen FFT windows/twiddles must be generated by `Init_FFT`
+  (`Init_Psychoakustik`) before dumping — otherwise they are all zero. The
+  reference `rdft` requires `cft1st`'s first-half twiddle `w[2*k1]` (not a
+  value carried across loop iterations).
+* The pre-echo/post-mask state seeds from the **degenerate** `SampleFreq == 0`
+  table generation, i.e. `(float)pow(10, -2.3)`.
+* `CVD_UNPRED * 0.01 * vocal` is `f64` arithmetic narrowed once.
+* `POW10(0.1 * minSMR)` computes `0.1 * minSMR` in `f64`.
+* `logfast` squares in `f32` first (`d = (x*x) as f64`) then squares twice in
+  `f64`.
+* `MS_Flag` and `SMR` beyond `Max_Band` are undefined in the reference.

@@ -1,0 +1,17 @@
+[package]
+name = "musepack-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Rust Musepack SV8 container tools (mpccut-equivalent stream surgery)"
+license = "LGPL-2.1-or-later"
+repository = "https://github.com/whepper/musepack-rs"
+homepage = "https://github.com/whepper/musepack-rs"
+readme = "README.md"
+publish = false
+
+[dependencies]
+musepack-rs = { path = "../.." }
+musepack-encoder = { path = "../musepack-encoder" }
+
+[dev-dependencies]

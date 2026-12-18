@@ -1,0 +1,22 @@
+[package]
+name = "musepack-encoder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Safe-Rust Musepack SV8 encoder matching the frozen scalar reference corpus"
+license = "LGPL-2.1-or-later"
+repository = "https://github.com/whepper/musepack-rs"
+homepage = "https://github.com/whepper/musepack-rs"
+readme = "README.md"
+publish = false
+
+[dependencies]
+# Intentionally empty. The encoder is std-only, safe Rust, WASM-compatible, and
+# has no runtime dependency on the legacy C encoder, no FFI and no bindgen.
+# It does not depend on the sibling decoder crate; the dependency direction is
+# one-way from `musepack-tools` to this crate and `musepack-rs`.
+
+[dev-dependencies]
+# Oracle/differential tests hash produced streams and verify the frozen
+# reference manifest. `sha2` is a test-only dependency here.
+sha2 = "0.10"
