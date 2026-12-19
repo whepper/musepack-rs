@@ -1,12 +1,10 @@
 # musepack-rs
 
-A standalone, native-Rust **Musepack SV8** workspace containing the safe-Rust
-decoder, encoder and container tools extracted from
-[`whepper/musicpack-core`](https://github.com/whepper/musicpack-core) at commit
-`fec4caca7a4aabf40793fe449b16e225a484c40d`.
+A standalone, native-Rust **Musepack SV8** workspace containing a safe-Rust
+decoder, encoder and container tools.
 
 There is no C, hand-written FFI, `build.rs`, `unsafe` production code, or
-runtime dependency on the legacy MusicPack C repository. The decoder, encoder
+external codec subprocess at build or runtime. The decoder, encoder
 and tools crates are `std`-only; every crate keeps hand-written code under
 `#![forbid(unsafe_code)]` and is `wasm32-unknown-unknown`-clean. Only the thin
 `musepack-wasm` binding crate crosses into JavaScript via
@@ -54,11 +52,11 @@ let frames = decoder.read_f32(&mut pcm)?;
 
 ### Encoder (`musepack-encoder`)
 
-The encoder is the safe-Rust replacement for the legacy scalar C Musepack
-encoder. It reproduces the frozen reference corpus byte-for-byte: the 21
-whole-encoder streams, the 44-configuration integer quality matrix (plus mono
-and long multi-block cases), the fractional-quality corpus, the 11-row
-wide-PCM (24/32-bit) corpus, and all committed filterbank/coding/psychoacoustic
+The encoder is a safe-Rust Musepack SV8 encoder. It reproduces the frozen
+reference corpus byte-for-byte: the 21 whole-encoder streams, the
+44-configuration integer quality matrix (plus mono and long multi-block
+cases), the fractional-quality corpus, the 11-row wide-PCM (24/32-bit)
+corpus, and all committed filterbank/coding/psychoacoustic
 oracles. The encoder never invokes C at build or test time.
 
 The frozen fixtures and manifests under
@@ -70,9 +68,8 @@ boundary**: do not edit or regenerate them to make a Rust result pass.
 `cut(input, start_sample, end_sample)` performs byte-preserving SV8
 sample-range cutting: new `SH` counts, zeroed `RG`, verbatim `EI`/`AP` copies,
 rebuilt seek table, then `ST`/`SE`. It replays the 12 committed reference
-`mpccut` outputs byte-for-byte. `mpc2sv8` / SV7 decoding and the other legacy
-CLIs (`mpcgain`, `mpcchap`, file-level `mpcdec`/`mpcenc`) are intentionally not
-ported.
+`mpccut` outputs byte-for-byte. `mpc2sv8` / SV7 decoding and the other CLIs
+(`mpcgain`, `mpcchap`, file-level `mpcdec`/`mpcenc`) are not included.
 
 ### WASM bindings and JS wrapper (`musepack-wasm`)
 
@@ -122,32 +119,15 @@ decoder.close();
   Encoder and tools remain library-only; this crate is intentionally unpublished
   (`publish = false`), though it tracks the 0.2.0 workspace version.
 
-## Provenance
-
-* **Extraction source:** `whepper/musicpack-core` at
-  `fec4caca7a4aabf40793fe449b16e225a484c40d`. The decoder was adapted from
-  `src/audio/musepack/`; the encoder and tools crates came from
-  `crates/musicpack-musepack-encoder/` and `crates/musicpack-mpc-tools/`.
-* **Legacy C reference:** [`whepper/musicpack`](https://github.com/whepper/musicpack)
-  (the immutable historical C Musepack encoder/tool sources). It is not
-  vendored, built or invoked here. The legacy C `.c` oracle extractor tools
-  were removed during extraction; committed test data and manifests retain
-  their generation provenance.
-* **Oracle fixtures:** the decoder's `tests/fixtures/musepack/*.mpc` and
-  `tests/data/musepack_oracle.jsonl` are copied unchanged from
-  `musicpack-core`; the encoder/tools fixtures and frozen manifests are copied
-  unchanged too. The legacy repository and the upstream generation scripts are
-  provenance only.
-
 ## Licensing boundaries
 
 * Root `musepack-rs` is **BSD-3-Clause**; see root `LICENSE`.
 * `crates/musepack-wasm` is **BSD-3-Clause** (see its `LICENSE`), binding only
   the root decoder; it must not depend on the LGPL encoder/tools crates.
 * `crates/musepack-encoder` and `crates/musepack-tools` are
-  **LGPL-2.1-or-later**, source-derived from the legacy LGPL-2.1-or-later C
-  encoder and `mpccut`; each crate carries its own `LICENSE`, and existing
-  attribution is preserved.
+  **LGPL-2.1-or-later**, source-derived from the LGPL-2.1-or-later Musepack
+  reference encoder and `mpccut`; each crate carries its own `LICENSE`, and
+  existing attribution is preserved.
 * Source-derived encoder/tools logic must never be moved into the
   permissively-licensed root crate. The root decoder does not depend on the
   encoder; `musepack-tools` is the only crate that depends on both.
@@ -156,22 +136,20 @@ decoder.close();
   and WASM obligations, generated-table status) remain for counsel. No
   clean-room process is claimed.
 
-## Scope and exclusions
+## Scope
 
-In scope: native-Rust Musepack SV8 decoding, encoding, container cutting,
+Included: native-Rust Musepack SV8 decoding, encoding, container cutting,
 decoder-only WASM bindings + ESM wrapper, and the minimum supporting APEv2/PCM
 seam.
 
-Out of scope (left behind during extraction):
+Not included:
 
-* All MusicPack domain code: `.mpack`/MPAK containers, manifests, identity,
-  validation, storage, lyrics, player, policy, engine/host, server, web and
-  authoring applications. The WASM package is a generic decoder over plain
-  `.mpc` bytes only.
+* `.mpack`/MPAK containers, manifests, identity, validation, storage, lyrics,
+  player, policy, engine/host, server, web and authoring applications. The
+  WASM package is a generic decoder over plain `.mpc` bytes only.
 * WAV/FLAC decoders, loudness metering, waveform accumulation and package
-  tooling from the old core.
-* The MusicPack-coupled `musicpack-wasm` player/engine/policy bindings from the
-  old core.
+  tooling.
+* Player/engine/policy bindings for package formats.
 
 ## Publishing (crates.io)
 
@@ -181,9 +159,9 @@ in dependency order `musepack-rs` → `musepack-encoder` → `musepack-tools`.
 `musepack-wasm` stays `publish = false` and is intentionally unpublished at
 this stage (it still tracks the 0.2.0 workspace version).
 
-* **Why 0.2.0, not 0.1.0:** version 0.1.0 under the `musepack-rs` name was the
-  earlier legacy C-wrapper crate. It is now yanked and is not reusable, so the
-  native workspace starts at 0.2.0.
+* **Why 0.2.0, not 0.1.0:** version 0.1.0 under the `musepack-rs` name was an
+  earlier C-wrapper crate, now yanked and not reusable, so this workspace
+  starts at 0.2.0.
 * **Encoder package contents:** `musepack-encoder`'s `include` allowlist ships
   only `Cargo.toml`, `README.md`, `LICENSE` and `src/**/*.rs`; the ~9.6 MB
   frozen `tests/data/` compatibility corpus stays in the repository and is not

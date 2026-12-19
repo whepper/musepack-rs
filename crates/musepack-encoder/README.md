@@ -1,15 +1,13 @@
 # musepack-encoder
 
-The safe-Rust **Musepack SV8 encoder** that replaces the legacy C Musepack
-encoder, plus its compatibility oracle.
+The safe-Rust **Musepack SV8 encoder**, plus its compatibility oracle.
 
-**Provenance.** Extracted from `whepper/musicpack-core` at commit
-`fec4caca7a4aabf40793fe449b16e225a484c40d`, where the native-Rust migration
-originally lived. The encoder is source-derived from the legacy
-LGPL-2.1-or-later C encoder in the immutable historical reference
-`whepper/musicpack`; the legacy C repository is not a build or runtime
-dependency of this repository. See the workspace root `README.md` for
-repository-level licensing and scope boundaries.
+This crate is source-derived from the LGPL-2.1-or-later Musepack reference
+encoder and is therefore treated as **LGPL-2.1-or-later** (see `LICENSE` and
+Licensing below). The frozen compatibility corpus committed in this
+repository is a permanent boundary: do not edit or regenerate it to make a
+result pass. See the workspace root `README.md` for repository-level
+licensing and scope boundaries.
 
 > **Status: Phase 15L — migration complete; integer encoder parity (J.1)
 > and fractional-quality parity (J.2) landed afterwards, then wide-PCM
@@ -36,35 +34,29 @@ repository-level licensing and scope boundaries.
 > scalar C `mpcenc` 1.32.0 on the 11-row
 > `tests/data/encoder/wide_manifest.txt` corpus, with the intermediate
 > conversion pinned separately by the C-generated
-> `pcm_conversion_oracle.txt`. The legacy C repository is
-> retained as-is as the immutable historical reference; the frozen
-> compatibility corpus in this crate is the permanent compatibility
-> boundary.
+> `pcm_conversion_oracle.txt`.
 
-## Why this crate exists separately
+## Why this crate is separate
 
-The legacy C encoder (`codec/libmpcenc`, `codec/libmpcpsy`, and the encoding
-logic in `codec/mpcenc/mpcenc.c` in the reference repository
-`github.com/whepper/musicpack`) is roughly two decades old, is not expected to
-evolve upstream, and is **not** the desired long-term implementation. The
-legacy repository is retained as-is as the immutable historical reference
-(it must not be modified); the frozen compatibility corpus in this crate is
-the permanent compatibility boundary, so the Rust encoder never depends on
-the C sources at runtime.
+This crate is separate so the permissively licensed decoder crate
+(`musepack-rs`, BSD-3-Clause) does not depend on LGPL-2.1-or-later encoder
+code. It is source-derived from the LGPL Musepack reference encoder; the
+frozen compatibility corpus committed here is the permanent compatibility
+boundary, so the Rust encoder never depends on external C sources at build
+or runtime.
 
 ## Licensing treatment (engineering boundary, not legal advice)
 
-* The legacy C encoder is **LGPL-2.1-or-later**. A faithful Rust
-  implementation derived from it is treated conservatively as
-  **LGPL-2.1-or-later** as well.
+* The Musepack reference encoder this crate is derived from is
+  **LGPL-2.1-or-later**. A faithful Rust implementation derived from it is
+  treated conservatively as **LGPL-2.1-or-later** as well.
 * This crate therefore carries that license (`LICENSE`) and is isolated from
   the permissively-licensed decoder crate.
 * **`musepack-rs` must never depend on this crate.** The dependency points
   one way only (from the standalone `musepack-tools` crate, which uses both).
 * Published to crates.io as `musepack-encoder` under LGPL-2.1-or-later
-  starting at 0.2.0, in lockstep with `musepack-rs` and `musepack-tools` (0.1.0
-  under the `musepack-rs` name was the earlier legacy C-wrapper crate, now
-  yanked and not reusable). The packaged crate is restricted by `include` to
+  starting at 0.2.0, in lockstep with `musepack-rs` and `musepack-tools`. The
+  packaged crate is restricted by `include` to
   `Cargo.toml`, `README.md`, `LICENSE` and `src/**/*.rs`, so the frozen
   `tests/data/` compatibility corpus stays in the repository and is not
   shipped in the `.crate`.
@@ -165,8 +157,8 @@ Explicitly **not** implemented (do not "prepare" these by copying C):
         ┌─────────────────────┴─────────────────────┐
         ▼                                           ▼
   C reference encoder                       Rust encoder (this crate)
-  (immutable historical                     analysis → psy → coding → SV8
-   differential oracle)                              │
+  (differential oracle)                     analysis → psy → coding → SV8
+                                                    │
         │                                    (bit-identical bytes)
         └──────────────► differential ◄─────────────┘
                      (see below)
@@ -324,7 +316,7 @@ identity**, not universal cross-platform byte identity. See
 Rust Musepack Encoder Compatibility Contract
 
 Reference:
-  scalar-forced legacy C encoder (`--impl scalar --psy-impl scalar`)
+  scalar-forced reference encoder (`--impl scalar --psy-impl scalar`)
 
 Comparison:
   exact encoded SV8 byte identity
@@ -451,28 +443,6 @@ Planned stages (revised from Phase 15A after the source investigation):
   server/sonic components, and file-level `mpcdec`/`mpcenc` CLIs. No
   WAV→MPC file CLI is added unless a future product workflow requires one.
 
-Legacy-repository boundary (corrected scope): the earlier removal plan below
-is superseded. The legacy C repository is **not** modified or deleted — it
-remains the immutable historical reference, and the frozen manifest + corpus
-here are the permanent compatibility boundary. No production cutover touches
-the legacy repository.
-
-Superseded removal plan (kept for provenance; do not execute):
-
-1. the Rust encoder passes the frozen 282-vector differential and the decoded
-   PCM round-trip through the Rust decoder;
-2. the frozen manifest + generator are retained (the manifest already has a
-   permanent home here; the generator moves here or is reimplemented);
-3. `codec/libmpcenc`, `codec/libmpcpsy`, `codec/mpcenc`, their CMake wiring
-   and CTest cases are deleted;
-4. the authoring pipeline's external `mpcenc` invocation is replaced by the
-   Rust encoder;
-5. the removal is recorded with the reference commit and manifest hash so the
-   boundary remains auditable.
-
-The C encoder must not be deleted earlier, and must not be kept indefinitely
-by accident.
-
 ## Testing
 
 ```sh
@@ -494,5 +464,6 @@ cargo test --release -p musepack-encoder --lib \
 
 ## License
 
-LGPL-2.1-or-later. See `LICENSE`. The legacy C encoder it replaces is also
-LGPL-2.1-or-later; `musepack-rs` remains BSD-3-Clause and independent.
+LGPL-2.1-or-later. See `LICENSE`. The Musepack reference encoder this crate
+is derived from is also LGPL-2.1-or-later; `musepack-rs` remains
+BSD-3-Clause and independent.

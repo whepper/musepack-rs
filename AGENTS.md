@@ -1,10 +1,8 @@
 # AGENTS.md — musepack-rs
 
-This repository is the standalone native-Rust **Musepack SV8** workspace
-extracted from `whepper/musicpack-core` at commit
-`fec4caca7a4aabf40793fe449b16e225a484c40d`. It contains only the decoder,
-encoder and container-tools pieces. Keep changes small, safe, WASM-clean and
-license-aware.
+This repository is the standalone native-Rust **Musepack SV8** workspace. It
+contains only the decoder, encoder and container-tools pieces. Keep changes
+small, safe, WASM-clean and license-aware.
 
 ## Hard invariants
 
@@ -12,7 +10,7 @@ license-aware.
   crate has `#![forbid(unsafe_code)]`, including `musepack-wasm`), no C or
   `.c`/`.h` files, no `build.rs`, no `extern "C"`, no bindgen, no FFmpeg, no C
   dependencies, and no subprocess calls in production or tests. Do not
-  reintroduce the removed legacy C oracle extractor tools. The only FFI-ish
+  reintroduce C oracle-extractor tools. The only FFI-ish
   boundary is `wasm-bindgen`/`js-sys` inside `crates/musepack-wasm`.
 * **No new runtime dependencies without review.** Root `musepack-rs` and the
   encoder/tools crates are `std`-only (the encoder/decoder tests use `sha2` as
@@ -41,12 +39,11 @@ license-aware.
   not depend on the encoder; `musepack-tools` may depend on both.
 * **No MusicPack domain re-entry.** Do not bring back `.mpack`/MPAK formats,
   manifests, validation, storage, identity, lyrics, player, policy,
-  engine/host, server, web or author code, WAV/FLAC/loudness/waveform code, or
-  a `musicpack-core` dependency. Provenance references to `musicpack-core` and
-  the legacy C repository `whepper/musicpack` are welcome; code coupling is not.
-* **Legacy C repository is immutable.** Never modify
-  `whepper/musicpack` or its checkouts as part of work here; it is only
-  historical provenance.
+  engine/host, server, web or author code, or WAV/FLAC/loudness/waveform
+  code. This repository stands alone: do not add dependencies on package,
+  server, player, or other-domain code.
+* **Work only in this repository.** Do not modify other repositories or
+  checkouts as part of work here.
 
 ## Publishing (crates.io)
 
@@ -55,9 +52,6 @@ license-aware.
   (LGPL-2.1-or-later), published in dependency order `musepack-rs` →
   `musepack-encoder` → `musepack-tools`. `musepack-wasm` stays `publish = false`
   and is intentionally unpublished at this stage.
-* Why 0.2.0: 0.1.0 under the `musepack-rs` name was the earlier legacy
-  C-wrapper crate, now yanked and not reusable; the native workspace starts at
-  0.2.0.
 * Published path dependencies must keep a matching `version` field
   (`musepack-tools` → `musepack-rs`/`musepack-encoder`, `musepack-wasm` →
   `musepack-rs`). `musepack-encoder` packages only `Cargo.toml`, `README.md`,

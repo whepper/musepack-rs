@@ -1,8 +1,8 @@
 # musepack-tools
 
-Rust SV8 container tools: the migration home for the container-surgery side
-of the legacy C Musepack tools (`codec/mpccut`, and the container half of
-`codec/mpc2sv8`).
+Rust SV8 container tools: sample-range cutting of SV8 streams (the Rust
+equivalent of `mpccut`), on top of the encoder's block writers and the
+decoder's SV8 parser.
 
 ## What lives here
 
@@ -16,21 +16,16 @@ of the legacy C Musepack tools (`codec/mpccut`, and the container half of
 * `mpc2sv8` (SV7 → SV8 conversion) is **not** ported: beyond the container
   writes (already covered by `FrameEncoder` + block writers), it requires
   **SV7 decoding**, which is decoder scope — the Rust decoder is SV8-only and
-  no SV7 corpus can be produced by the current reference toolchain. See
-  Phase 15J report §mpc2sv8.
+  no SV7 corpus can be produced by the current reference toolchain.
 
 ## Licensing treatment (engineering boundary, not legal advice)
 
-Source-derived from LGPL-2.1-or-later C sources → **LGPL-2.1-or-later**.
-Published to crates.io as `musepack-tools` starting at 0.2.0 in lockstep with
-`musepack-rs` and `musepack-encoder` (0.1.0 under the `musepack-rs` name was
-the earlier legacy C-wrapper crate, now yanked and not reusable); its
+Source-derived from LGPL-2.1-or-later Musepack encoder/`mpccut` sources →
+**LGPL-2.1-or-later**. Published to crates.io as `musepack-tools` starting
+at 0.2.0 in lockstep with `musepack-rs` and `musepack-encoder`; its
 dependencies carry matching `version = "0.2.0"` requirements alongside their
 path. See `LICENSE` and the encoder crate README
-(`crates/musepack-encoder/README.md`) for the full boundary. The crate was
-extracted from `whepper/musicpack-core` at commit
-`fec4caca7a4aabf40793fe449b16e225a484c40d`; provenance to the legacy
-`whepper/musicpack` C tool remains.
+(`crates/musepack-encoder/README.md`) for the full boundary.
 
 ## Testing
 

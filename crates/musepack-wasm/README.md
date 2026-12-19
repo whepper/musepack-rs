@@ -85,9 +85,8 @@ Generic plain-file helper only (no container/member semantics):
 * `fetchPlainBytes(url, { fetch, headers, signal })`: one plain GET; throws an
   `Error` on non-2xx.
 
-The legacy `musepack-c-rs/wasm/range_library.js` was an Emscripten synchronous
-byte-import shim, not an HTTP acquire helper; this module adapts its generic
-plain-file range-reader intent without any MPAK/member coupling.
+This module is a generic plain-file range reader with no MPAK/member
+coupling.
 
 ## Build and test
 
