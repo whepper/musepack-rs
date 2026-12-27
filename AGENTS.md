@@ -42,6 +42,24 @@ small, safe, WASM-clean and license-aware.
   engine/host, server, web or author code, or WAV/FLAC/loudness/waveform
   code. This repository stands alone: do not add dependencies on package,
   server, player, or other-domain code.
+* **Applications are separate from the core workspace.** `apps/mpc-convert`
+  and `apps/gui` are standalone excluded Cargo projects (each has its own
+  `[workspace]`/lockfile) and are not published with the core crates. The core
+  crate invariants above (std-only, no new runtime dependencies, wasm-clean)
+  remain unchanged. Reviewed app dependencies are pinned in
+  `apps/*/Cargo.lock` and inventoried in `THIRD-PARTY-NOTICES.md`: `symphonia`
+  0.6.1 (MPL-2.0), `ebur128` =0.1.11 (MIT), `rubato` 0.16.2 default-features
+  off (MIT), `rayon` 1.12.0 (MIT OR Apache-2.0), and Tauri v2/React for
+  `apps/gui`. Do not move these dependencies or decoder/loudness code into
+  root/encoder/tools/wasm crates.
+* **App licensing and notices.** `apps/mpc-convert` and `apps/gui` are
+  `MIT OR Apache-2.0` (adapted from Ferrite's MIT/Apache-2.0 `aac-convert` and
+  GUI; keep attribution). They link the LGPL-2.1-or-later `musepack-encoder`
+  and BSD-3-Clause root `musepack-rs`; keep the app `THIRD-PARTY-NOTICES.md`,
+  license texts, and GUI bundle resource notices intact.
+* **No direct subprocess calls in app code either.** The GUI reveal feature
+  uses the Tauri opener plugin, not `std::process::Command`; app tests exercise
+  the library, not a spawned binary.
 * **Work only in this repository.** Do not modify other repositories or
   checkouts as part of work here.
 
@@ -82,7 +100,23 @@ cargo clippy --workspace --target wasm32-unknown-unknown --locked -- -D warnings
 # WASM bindings build + Node >= 18 smoke (pinned wasm-bindgen CLI 0.2.128)
 ./scripts/build-wasm.sh
 node wasm/smoke.mjs
+
+# Applications (excluded from the core workspace; run from repo root)
+cargo fmt --manifest-path apps/mpc-convert/Cargo.toml --check
+cargo clippy --manifest-path apps/mpc-convert/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path apps/mpc-convert/Cargo.toml --locked
+
+cd apps/gui
+npm ci
+npm test
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
+
+The app test corpus under `apps/mpc-convert/tests/fixtures` is independent of
+the frozen encoder/tools/decoder corpora; never move or regenerate those frozen
+files to accommodate app changes.
 
 `wasm-bindgen` CLI must match the crate pin (`=0.2.128`):
 `cargo install wasm-bindgen-cli --version 0.2.128 --locked`. Generated

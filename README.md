@@ -14,10 +14,40 @@ and tools crates are `std`-only; every crate keeps hand-written code under
 
 | Path | Package | License | Contents |
 |---|---|---|---|
-| `.` | `musepack-rs` (lib `musepack_rs`) | BSD-3-Clause | Root decoder crate: streaming SV8 audio decoder (`MpcDecoder`), `MusepackDecoder` + minimal `AudioDecoder` trait shape, SV8 container/metadata parser, APEv2 tag reader |
+| `.` | `musepack-rs` (lib `musepack_rs`) | BSD-3-Clause | Root decoder crate: streaming SV8 audio decoder (`MpcDecoder`), `MusepackDecoder` + minimal `AudioDecoder` trait shape, SV8 container/metadata parser, APEv2 tag reader/writer |
 | `crates/musepack-encoder` | `musepack-encoder` | LGPL-2.1-or-later | Safe-Rust `PCM → SV8` encoder (`MusepackEncoder`, `encode`/`encode_s32`), analysis filterbank, coding layers, scalar psychoacoustic model, SV8 block writers |
 | `crates/musepack-tools` | `musepack-tools` | LGPL-2.1-or-later | `mpccut`-equivalent SV8 container surgery (`cut`) on top of the encoder's block writers and the decoder's SV8 parser |
 | `crates/musepack-wasm` | `musepack-wasm` | BSD-3-Clause | Decoder-only `wasm-bindgen` bindings over root `musepack-rs` (`Decoder` class over owned bytes; info, chunked reads, reopen+skip seek) plus ESM wrapper/smoke under `wasm/` |
+| `apps/mpc-convert` | `mpc-convert` | MIT OR Apache-2.0 (app), links LGPL encoder | CLI + library: FLAC/WAV/AIFF/ALAC → Musepack SV8 with APEv2 tags, cover art, ReplayGain, resampling, dithering, batch/skip/parallel conversion. Standalone workspace excluded from core workspace; see `apps/mpc-convert/README.md` |
+| `apps/gui` | `mpc-convert-gui` | MIT OR Apache-2.0 (app) | Tauri v2 + React desktop GUI over `mpc-convert` (same options/defaults as the CLI). Standalone project; see `apps/gui/README.md` |
+
+The `apps/` projects are standalone Cargo projects excluded from the core
+workspace (the core crates stay `std`-only and `wasm32-unknown-unknown`-clean).
+They may use the reviewed converter dependencies listed in
+`apps/mpc-convert/THIRD-PARTY-NOTICES.md` and the GUI notices; they are not
+published as part of the core crates.io release train.
+
+### Applications (`apps/`)
+
+`mpc-convert` provides the command-line converter/library and `apps/gui` the
+desktop app. Both use the native Rust `musepack-encoder` and the root
+`musepack-rs` APEv2 reader/writer. Multichannel input is intentionally
+unsupported (mono/stereo only); M4A/ADTS output, VBR/CBR bitrate modes and iTunNORM
+gapless metadata are AAC-specific and are not part of the Musepack converter.
+The CLI supports `--quality 0..10` (default 5.0), `--dither`, `--resample`,
+`--cover-art`, `--no-tags`, `--no-loudness`, `--dry-run`, `--skip-existing`,
+`--jobs`, recursive directories and stdin/stdout piping.
+
+```sh
+cargo test --manifest-path apps/mpc-convert/Cargo.toml
+cargo clippy --manifest-path apps/mpc-convert/Cargo.toml --all-targets --locked -- -D warnings
+
+cd apps/gui
+npm ci
+npm test
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+```
 
 ### Decoder (`musepack-rs`)
 
@@ -148,7 +178,9 @@ Not included:
   player, policy, engine/host, server, web and authoring applications. The
   WASM package is a generic decoder over plain `.mpc` bytes only.
 * WAV/FLAC decoders, loudness metering, waveform accumulation and package
-  tooling.
+  tooling **in the core workspace crates** (the standalone `apps/mpc-convert`
+  converter deliberately uses external decoder/loudness crates for its
+  application layer, isolated from the core crates).
 * Player/engine/policy bindings for package formats.
 
 ## Publishing (crates.io)
@@ -206,5 +238,7 @@ during iteration.
 
 CI (`.github/workflows/ci.yml`) runs format, clippy, build, tests, doc tests,
 the wasm32 check/clippy, and the pinned wasm-bindgen build + Node smoke test
-(Node 22) on pushes to `main` and pull requests. Releases are published by
-`.github/workflows/release.yml` on `v*` tag pushes (see Publishing above).
+(Node 22) on pushes to `main` and pull requests. The separate app workflow
+(`.github/workflows/apps.yml`) tests `apps/mpc-convert` and the GUI frontend /
+Tauri shell. Releases are published by `.github/workflows/release.yml` on `v*`
+tag pushes (see Publishing above).

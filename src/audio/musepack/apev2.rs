@@ -1,7 +1,7 @@
 // Copyright (c) 2026, The MusicPack Development Team
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Minimal APEv2 tag reader for `.mpc` files.
+//! Minimal APEv2 tag reader and writer for `.mpc` files.
 //!
 //! The Musepack decoder stops at the stream's end blocks and never reads a
 //! trailing APEv2 tag, so callers that need tags read them directly from the
@@ -18,14 +18,24 @@
 //! tag but is structurally inconsistent (bad size, truncation, non-ASCII
 //! key) fails with [`Error::Invalid`] so malformed
 //! tags never silently masquerade as untagged.
+//!
+//! Writing is provided by [`encode_tag`] (an in-memory complete APEv2 v2000
+//! tag: header + items + footer), [`write_tag`] (the same buffer written to
+//! any [`Write`]), and [`encode_cover_art`] (the NUL-terminated filename +
+//! image payload for a `Cover Art (Front)` binary item).
 
-use std::io::{Read, Seek, SeekFrom};
+use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use super::super::invalid;
 use crate::{Error, Result};
 
 /// The footer (and optional header) length in bytes.
 const FOOTER_LEN: u64 = 32;
+/// The header/footer frame length as a `usize`.
+const FRAME_LEN: usize = FOOTER_LEN as usize;
+/// The APEv2 version written by the encoder.
+const APEV2_VERSION: u32 = 2000;
 /// The `APETAGEX` preamble shared by header and footer.
 const MAGIC: &[u8; 8] = b"APETAGEX";
 /// Structural bound on a single tag (header + items + footer). Real tags —
@@ -37,6 +47,10 @@ const MAX_TAG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ITEMS: u32 = 4096;
 /// Item flag: the value is binary (cover art, binary data).
 const ITEM_FLAG_BINARY: u32 = 0x8000_0000;
+/// Header flag: the tag is followed by a 32-byte footer.
+const FLAG_HAS_FOOTER: u32 = 0x4000_0000;
+/// Header flag: this frame is a header rather than a footer.
+const FLAG_IS_HEADER: u32 = 0x2000_0000;
 /// Footer flag: the tag is preceded by a 32-byte header.
 const FLAG_HAS_HEADER: u32 = 0x8000_0000;
 /// The APEv2 front-cover key (case-insensitive; the reference reads only
@@ -51,6 +65,12 @@ const COVER_PREFIX_MAX: usize = 4096;
 fn io_err(e: std::io::Error) -> Error {
     Error::Io {
         detail: format!("APEv2 tag read failed: {e}"),
+    }
+}
+
+fn write_io_err(e: std::io::Error) -> Error {
+    Error::Io {
+        detail: format!("APEv2 tag write failed: {e}"),
     }
 }
 
@@ -250,4 +270,181 @@ fn split_cover_prefix(value: &[u8]) -> Result<Vec<u8>> {
         }
         Some(at) => Ok(value[at + 1..].to_vec()),
     }
+}
+
+/// The value of an APEv2 tag item passed to [`encode_tag`] or
+/// [`write_tag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagValue<'a> {
+    /// A UTF-8 text value. Embedded NUL bytes are rejected because APEv2
+    /// uses NUL-separated multiple values and the reader returns the raw
+    /// value as one string.
+    Text(&'a str),
+    /// Arbitrary binary bytes (for example payload from
+    /// [`encode_cover_art`]).
+    Binary(&'a [u8]),
+}
+
+/// A single APEv2 tag item: a printable-ASCII key and its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagItem<'a> {
+    /// The item key: printable ASCII, 2..=255 bytes. Must be unique
+    /// case-insensitively within a tag (APEv2 keys are case-insensitive).
+    pub key: &'a str,
+    /// The item value and its type (text or binary).
+    pub value: TagValue<'a>,
+}
+
+/// Encodes a complete APEv2 v2000 tag (32-byte header + items + 32-byte
+/// footer) into a byte buffer.
+///
+/// The header carries `is-header | has-footer` flags and the footer carries
+/// `has-header | has-footer`; both record the total tag size (including both
+/// frames) and the item count. Text items use item flags `0`; binary items
+/// set bit 31 (`0x8000_0000`).
+///
+/// An empty `items` slice produces a valid empty tag: a 64-byte header +
+/// footer pair with zero items and tag size 64, which [`read_tags`] reads
+/// back as an empty list and [`read_cover_art`] as `None`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] when an item key is shorter than 2 bytes,
+/// longer than 255 bytes, not printable ASCII (`0x20..=0x7e`), or duplicated
+/// case-insensitively; when a [`TagValue::Text`] contains a NUL; when the
+/// item count exceeds the reader's `4096`-item bound; or when any value or
+/// the total tag size exceeds the `u32` / 16 MiB structural bounds.
+pub fn encode_tag(items: &[TagItem<'_>]) -> Result<Vec<u8>> {
+    if items.len() > MAX_ITEMS as usize {
+        return Err(invalid("APEv2 tag has too many items"));
+    }
+
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut body = Vec::new();
+    let mut body_len: u64 = 0;
+
+    for item in items {
+        let key = item.key.as_bytes();
+        if key.len() < 2 {
+            return Err(invalid("APEv2 item key must be at least 2 bytes"));
+        }
+        if key.len() > 255 {
+            return Err(invalid("APEv2 item key must be at most 255 bytes"));
+        }
+        if !key.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+            return Err(invalid(
+                "APEv2 item key must be printable ASCII without NUL",
+            ));
+        }
+        if !seen.insert(item.key.to_ascii_lowercase()) {
+            return Err(invalid("APEv2 tag has a duplicate item key"));
+        }
+
+        let (value, flags) = match item.value {
+            TagValue::Text(text) => {
+                if text.as_bytes().contains(&0) {
+                    return Err(invalid("APEv2 text value must not contain NUL"));
+                }
+                (text.as_bytes(), 0u32)
+            }
+            TagValue::Binary(bytes) => (bytes, ITEM_FLAG_BINARY),
+        };
+
+        let value_len = value.len() as u64;
+        if value_len > u32::MAX as u64 {
+            return Err(invalid("APEv2 item value is too large for APEv2"));
+        }
+        let item_len = 8u64 + key.len() as u64 + 1 + value_len;
+        body_len = body_len
+            .checked_add(item_len)
+            .ok_or_else(|| invalid("APEv2 tag size overflows"))?;
+        let tag_size = ((FRAME_LEN as u64) * 2)
+            .checked_add(body_len)
+            .ok_or_else(|| invalid("APEv2 tag size overflows"))?;
+        if tag_size > u32::MAX as u64 || tag_size > MAX_TAG_BYTES {
+            return Err(invalid("APEv2 tag exceeds the 16 MiB size limit"));
+        }
+
+        body.reserve(item_len as usize);
+        body.extend_from_slice(&(value_len as u32).to_le_bytes());
+        body.extend_from_slice(&flags.to_le_bytes());
+        body.extend_from_slice(key);
+        body.push(0);
+        body.extend_from_slice(value);
+    }
+
+    let tag_size = (FRAME_LEN as u64 * 2 + body_len) as u32;
+    let item_count = items.len() as u32;
+    let mut out = Vec::with_capacity(tag_size as usize);
+    push_frame(
+        &mut out,
+        tag_size,
+        item_count,
+        FLAG_IS_HEADER | FLAG_HAS_FOOTER,
+    );
+    out.extend_from_slice(&body);
+    push_frame(
+        &mut out,
+        tag_size,
+        item_count,
+        FLAG_HAS_HEADER | FLAG_HAS_FOOTER,
+    );
+    Ok(out)
+}
+
+/// Writes the complete APEv2 v2000 tag for `items` to `writer`.
+///
+/// This is [`encode_tag`] followed by a single `write_all`, so it appends
+/// the tag at the writer's current position. Callers appending a trailing
+/// tag to an `.mpc` file should seek to the end first. All input validation
+/// and errors are those of [`encode_tag`]; write failures surface as
+/// [`Error::Io`].
+pub fn write_tag<W: Write>(writer: &mut W, items: &[TagItem<'_>]) -> Result<()> {
+    let tag = encode_tag(items)?;
+    writer.write_all(&tag).map_err(write_io_err)
+}
+
+/// Builds the binary value payload for the APEv2 `Cover Art (Front)` item:
+/// `file_name` bytes, a NUL terminator, then the exact `image` bytes.
+///
+/// Pass the result to `TagItem { key: "Cover Art (Front)", value:
+/// TagValue::Binary(&payload) }`. [`read_cover_art`] strips the prefix and
+/// returns the image bytes verbatim.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] when `file_name` is empty, contains a NUL, is
+/// longer than the reader's `4096`-byte prefix bound, or when the combined
+/// payload exceeds the `u32` / 16 MiB structural bounds.
+pub fn encode_cover_art(file_name: &str, image: &[u8]) -> Result<Vec<u8>> {
+    if file_name.is_empty() {
+        return Err(invalid("APEv2 cover-art file name must not be empty"));
+    }
+    if file_name.as_bytes().contains(&0) {
+        return Err(invalid("APEv2 cover-art file name must not contain NUL"));
+    }
+    if file_name.len() > COVER_PREFIX_MAX {
+        return Err(invalid("APEv2 cover-art file name is too long"));
+    }
+    let payload_len = file_name.len() as u64 + 1 + image.len() as u64;
+    if payload_len > u32::MAX as u64 || payload_len > MAX_TAG_BYTES {
+        return Err(invalid(
+            "APEv2 cover-art payload exceeds the 16 MiB size limit",
+        ));
+    }
+    let mut out = Vec::with_capacity(payload_len as usize);
+    out.extend_from_slice(file_name.as_bytes());
+    out.push(0);
+    out.extend_from_slice(image);
+    Ok(out)
+}
+
+/// Appends one 32-byte APEv2 header or footer frame to `out`.
+fn push_frame(out: &mut Vec<u8>, tag_size: u32, item_count: u32, flags: u32) {
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&APEV2_VERSION.to_le_bytes());
+    out.extend_from_slice(&tag_size.to_le_bytes());
+    out.extend_from_slice(&item_count.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&[0u8; 8]);
 }

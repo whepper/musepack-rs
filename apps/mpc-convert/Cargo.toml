@@ -1,0 +1,29 @@
+[package]
+name = "mpc-convert"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "FLAC, WAV, AIFF, and ALAC to Musepack SV8 converter using the native Rust musepack-encoder"
+readme = "README.md"
+repository = "https://github.com/whepper/musepack-rs"
+
+[workspace]
+
+[dependencies]
+musepack-rs = { path = "../.." }
+musepack-encoder = { path = "../../crates/musepack-encoder" }
+ebur128 = "=0.1.11"
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "wav", "aiff", "pcm", "alac", "isomp4"] }
+rubato = { version = "0.16.2", default-features = false }
+rayon = "1.12.0"
+
+[[bin]]
+name = "mpc-convert"
+path = "src/main.rs"
+
+[profile.dev.package.musepack-encoder]
+opt-level = 3
+
+[profile.dev.package.mpc-convert]
+opt-level = 2

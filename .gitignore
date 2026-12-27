@@ -1,9 +1,18 @@
 # Rust build artifacts
 /target
+**/target
 **/*.rs.bk
 
 # Generated wasm-bindgen output (scripts/build-wasm.sh)
 /dist
 
+# App build artifacts
+apps/gui/node_modules
+apps/gui/dist
+apps/**/target
+
 # Editor / OS noise
 .DS_Store
+
+# Tauri generated capability schemas
+apps/gui/src-tauri/gen

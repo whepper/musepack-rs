@@ -1,8 +1,10 @@
-//! Narrow APEv2 trailing-tag reader tests: text tags and front cover art.
+//! Narrow APEv2 trailing-tag reader and writer tests: text tags and front
+//! cover art.
 
 use std::io::Cursor;
 
-use musepack_rs::apev2;
+use musepack_rs::Error;
+use musepack_rs::apev2::{self, TagItem, TagValue};
 
 /// An APEv2 tag: optional 32-byte header + items + 32-byte footer.
 fn apev2_bytes(items: &[(&str, &[u8], u32)]) -> Vec<u8> {
@@ -238,4 +240,285 @@ fn apev2_front_cover_fails_closed_on_malformed_tags() {
     let mut data = b"stream".to_vec();
     data.extend(apev2_bytes(&[("Cover Art (Front)", &prefix, 0x8000_0000)]));
     assert!(apev2::read_cover_art(&mut Cursor::new(data)).is_err());
+}
+
+#[test]
+fn apev2_writer_round_trips_text_and_cover_art() {
+    // Include non-UTF-8 bytes and embedded NULs: the cover payload must be
+    // preserved verbatim after the filename prefix.
+    let image = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xd8\x00\xff\xd9";
+    let cover = apev2::encode_cover_art("folder.png", image).unwrap();
+    assert_eq!(
+        cover,
+        [b"folder.png".as_slice(), &[0u8], image.as_slice()].concat()
+    );
+
+    let items = [
+        TagItem {
+            key: "Title",
+            value: TagValue::Text("Alpha"),
+        },
+        TagItem {
+            key: "Artist",
+            value: TagValue::Text("Björk"),
+        },
+        TagItem {
+            key: "Cover Art (Front)",
+            value: TagValue::Binary(&cover),
+        },
+    ];
+
+    let mut file = b"fake mpc stream bytes".to_vec();
+    apev2::write_tag(&mut file, &items).unwrap();
+    let mut cur = Cursor::new(file);
+
+    assert_eq!(
+        apev2::read_tags(&mut cur).unwrap(),
+        vec![
+            ("Title".to_string(), "Alpha".to_string()),
+            ("Artist".to_string(), "Björk".to_string()),
+        ]
+    );
+    let decoded_cover = apev2::read_cover_art(&mut cur)
+        .unwrap()
+        .expect("front cover present");
+    assert_eq!(decoded_cover, image, "cover bytes preserved verbatim");
+}
+
+#[test]
+fn apev2_writer_emits_valid_header_and_footer_layout() {
+    let text = "Hello";
+    let image = b"\x00\x01\xff";
+    let cover = apev2::encode_cover_art("c.jpg", image).unwrap();
+    let items = [
+        TagItem {
+            key: "Title",
+            value: TagValue::Text(text),
+        },
+        TagItem {
+            key: "Cover Art (Front)",
+            value: TagValue::Binary(&cover),
+        },
+    ];
+
+    let tag = apev2::encode_tag(&items).unwrap();
+    let text_item_len = 8 + "Title".len() + 1 + text.len();
+    let cover_item_len = 8 + "Cover Art (Front)".len() + 1 + cover.len();
+    assert_eq!(tag.len(), 64 + text_item_len + cover_item_len);
+
+    let u32_at = |bytes: &[u8], at: usize| -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    };
+
+    // Header: is-header | has-footer.
+    assert_eq!(&tag[0..8], b"APETAGEX");
+    assert_eq!(u32_at(&tag, 8), 2000);
+    assert_eq!(u32_at(&tag, 12), tag.len() as u32);
+    assert_eq!(u32_at(&tag, 16), items.len() as u32);
+    assert_eq!(u32_at(&tag, 20), 0x2000_0000 | 0x4000_0000);
+    assert_eq!(&tag[24..32], &[0u8; 8]);
+
+    // Items begin immediately after the header.
+    let mut pos = 32;
+    assert_eq!(u32_at(&tag, pos), text.len() as u32);
+    pos += 4;
+    assert_eq!(u32_at(&tag, pos), 0, "text item has no binary flag");
+    pos += 4;
+    assert_eq!(&tag[pos..pos + 6], b"Title\0");
+    pos += 6;
+    assert_eq!(&tag[pos..pos + text.len()], text.as_bytes());
+    pos += text.len();
+
+    assert_eq!(u32_at(&tag, pos), cover.len() as u32);
+    pos += 4;
+    assert_eq!(u32_at(&tag, pos), 0x8000_0000, "binary item flag");
+    pos += 4;
+    let cover_key = b"Cover Art (Front)\0";
+    assert_eq!(&tag[pos..pos + cover_key.len()], cover_key);
+    pos += cover_key.len();
+    assert_eq!(&tag[pos..pos + cover.len()], cover.as_slice());
+    pos += cover.len();
+    assert_eq!(pos, tag.len() - 32);
+
+    // Footer: has-header | has-footer, mirroring version/size/count.
+    let footer = &tag[tag.len() - 32..];
+    assert_eq!(&footer[0..8], b"APETAGEX");
+    assert_eq!(u32_at(footer, 8), 2000);
+    assert_eq!(u32_at(footer, 12), tag.len() as u32);
+    assert_eq!(u32_at(footer, 16), items.len() as u32);
+    assert_eq!(u32_at(footer, 20), 0x8000_0000 | 0x4000_0000);
+    assert_eq!(&footer[24..32], &[0u8; 8]);
+}
+
+#[test]
+fn apev2_writer_empty_tag_is_a_valid_empty_tag() {
+    let tag = apev2::encode_tag(&[]).unwrap();
+    assert_eq!(tag.len(), 64);
+
+    let u32_at = |bytes: &[u8], at: usize| -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    };
+    for (frame, flags) in [
+        (&tag[..32], 0x2000_0000 | 0x4000_0000),
+        (&tag[32..], 0x8000_0000 | 0x4000_0000),
+    ] {
+        assert_eq!(&frame[0..8], b"APETAGEX");
+        assert_eq!(u32_at(frame, 8), 2000);
+        assert_eq!(u32_at(frame, 12), 64);
+        assert_eq!(u32_at(frame, 16), 0);
+        assert_eq!(u32_at(frame, 20), flags);
+        assert_eq!(&frame[24..32], &[0u8; 8]);
+    }
+
+    let mut cur = Cursor::new(tag.clone());
+    assert!(apev2::read_tags(&mut cur).unwrap().is_empty());
+    assert!(apev2::read_cover_art(&mut cur).unwrap().is_none());
+
+    let mut out = Vec::new();
+    apev2::write_tag(&mut out, &[]).unwrap();
+    assert_eq!(out, tag);
+}
+
+#[test]
+fn apev2_writer_rejects_invalid_items() {
+    fn assert_invalid(items: &[TagItem<'_>]) {
+        match apev2::encode_tag(items) {
+            Err(Error::Invalid { detail }) => assert!(!detail.is_empty()),
+            other => panic!("expected Error::Invalid, got {other:?}"),
+        }
+    }
+
+    // Key length: 0 and 1 bytes are too short; 256 bytes is too long.
+    let too_short_one = [TagItem {
+        key: "A",
+        value: TagValue::Text("x"),
+    }];
+    assert_invalid(&too_short_one);
+    let empty_key = [TagItem {
+        key: "",
+        value: TagValue::Text("x"),
+    }];
+    assert_invalid(&empty_key);
+    let long_key = "k".repeat(256);
+    let too_long = [TagItem {
+        key: &long_key,
+        value: TagValue::Text("x"),
+    }];
+    assert_invalid(&too_long);
+
+    // Non-printable ASCII, non-ASCII, and embedded NUL keys.
+    for key in ["bad\nkey", "caf\u{e9}", "a\0b", "tab\tkey", "\x7fkey"] {
+        let items = [TagItem {
+            key,
+            value: TagValue::Text("x"),
+        }];
+        assert_invalid(&items);
+    }
+
+    // Duplicate keys, including case-insensitive duplicates.
+    for items in [
+        [
+            TagItem {
+                key: "Title",
+                value: TagValue::Text("a"),
+            },
+            TagItem {
+                key: "Title",
+                value: TagValue::Text("b"),
+            },
+        ],
+        [
+            TagItem {
+                key: "Title",
+                value: TagValue::Text("a"),
+            },
+            TagItem {
+                key: "title",
+                value: TagValue::Text("b"),
+            },
+        ],
+    ] {
+        assert_invalid(&items);
+    }
+
+    // Text values must not contain NUL.
+    let nul_text = [TagItem {
+        key: "Comment",
+        value: TagValue::Text("a\0b"),
+    }];
+    assert_invalid(&nul_text);
+
+    // A value whose tag would exceed the 16 MiB bound.
+    let huge_value = vec![0u8; 16 * 1024 * 1024];
+    let oversized = [TagItem {
+        key: "Big",
+        value: TagValue::Binary(&huge_value),
+    }];
+    assert_invalid(&oversized);
+
+    // Too many items (> 4096), with unique keys.
+    let keys: Vec<String> = (0..4097).map(|i| format!("K{i:04}")).collect();
+    let too_many: Vec<TagItem<'_>> = keys
+        .iter()
+        .map(|key| TagItem {
+            key: key.as_str(),
+            value: TagValue::Text("x"),
+        })
+        .collect();
+    assert_invalid(&too_many);
+}
+
+#[test]
+fn apev2_cover_art_helper_validates_file_name_and_payload() {
+    for file_name in ["", "bad\0name.jpg"] {
+        match apev2::encode_cover_art(file_name, JPEG_IMAGE) {
+            Err(Error::Invalid { detail }) => assert!(!detail.is_empty()),
+            other => panic!("expected Error::Invalid, got {other:?}"),
+        }
+    }
+
+    let long_name = "a".repeat(4097);
+    assert!(matches!(
+        apev2::encode_cover_art(&long_name, JPEG_IMAGE),
+        Err(Error::Invalid { .. })
+    ));
+
+    let huge_image = vec![0u8; 16 * 1024 * 1024];
+    assert!(matches!(
+        apev2::encode_cover_art("cover.jpg", &huge_image),
+        Err(Error::Invalid { .. })
+    ));
+
+    // The reader's 4096-byte prefix boundary is accepted end to end.
+    let max_name = "b".repeat(4096);
+    let payload = apev2::encode_cover_art(&max_name, JPEG_IMAGE).unwrap();
+    let item = [TagItem {
+        key: "Cover Art (Front)",
+        value: TagValue::Binary(&payload),
+    }];
+    let mut cur = Cursor::new(apev2::encode_tag(&item).unwrap());
+    assert_eq!(
+        apev2::read_cover_art(&mut cur).unwrap().as_deref(),
+        Some(JPEG_IMAGE)
+    );
+}
+
+#[test]
+fn apev2_writer_surfaces_io_failures() {
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let items = [TagItem {
+        key: "Title",
+        value: TagValue::Text("Alpha"),
+    }];
+    let err = apev2::write_tag(&mut FailingWriter, &items).unwrap_err();
+    assert!(matches!(err, Error::Io { .. }));
 }
