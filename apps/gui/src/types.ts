@@ -7,6 +7,7 @@ export type LogDetail = "normal" | "detailed" | "quiet";
 export interface GuiSettings {
   quality: number;
   writeTags: boolean;
+  truePeak: boolean;
   coverArt: CoverArt;
   dither: Dither;
   resample: Resample;

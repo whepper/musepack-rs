@@ -165,6 +165,24 @@ mod tests {
     }
 
     #[test]
+    fn older_preferences_without_true_peak_default_to_sample_peak() {
+        let dir = scratch("legacy-peak");
+        let mut settings = serde_json::to_value(GuiSettings::default()).unwrap();
+        settings.as_object_mut().unwrap().remove("truePeak");
+        let stored = serde_json::json!({
+            "version": PREFERENCES_VERSION,
+            "settings": settings,
+            "destination": null,
+        });
+        fs::write(dir.join(PREFERENCES_FILE), stored.to_string()).unwrap();
+        let loaded = load_preferences(&dir);
+        assert_eq!(loaded.settings, GuiSettings::default());
+        assert!(!loaded.settings.true_peak);
+        assert!(loaded.warning.is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn corrupt_file_falls_back_to_defaults_with_warning() {
         let dir = scratch("corrupt");
         fs::write(dir.join(PREFERENCES_FILE), "{ not json").unwrap();

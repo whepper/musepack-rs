@@ -11,6 +11,7 @@ import type { GuiSettings, LogEntry, PlanResponse } from "./types";
 const defaults: GuiSettings = {
   quality: 5,
   writeTags: true,
+  truePeak: false,
   coverArt: "embedded",
   dither: "tpdf",
   resample: "auto",
@@ -53,6 +54,7 @@ describe("planInputsKey", () => {
         ...defaults,
         quality: 2,
         writeTags: false,
+        truePeak: true,
         coverArt: "both",
         dither: "none",
         resample: "off",

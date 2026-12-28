@@ -28,6 +28,7 @@ export const SettingsPanel = memo(function SettingsPanel({
 }: SettingsPanelProps) {
   const metadataDisabled = disabled;
   const artworkDisabled = metadataDisabled || !settings.writeTags;
+  const loudnessDisabled = metadataDisabled || !settings.writeTags;
   const isDefault = JSON.stringify(settings) === JSON.stringify(defaults);
 
   return (
@@ -103,6 +104,24 @@ export const SettingsPanel = memo(function SettingsPanel({
                 disabled={metadataDisabled}
                 onChange={(writeTags) => onChange({ writeTags })}
               />
+            </div>
+            <div className="field-stack">
+              <div className="switch-row">
+                <div>
+                  <div className="field-label">True-peak ReplayGain</div>
+                  <div className="hint">
+                    {settings.writeTags
+                      ? "Use 4×-oversampled true peaks for peak tags and clipping protection. Slower; sample peaks are the default."
+                      : "Turn on metadata tags to use ReplayGain peak analysis."}
+                  </div>
+                </div>
+                <Switch
+                  label="True-peak ReplayGain"
+                  checked={settings.truePeak}
+                  disabled={loudnessDisabled}
+                  onChange={(truePeak) => onChange({ truePeak })}
+                />
+              </div>
             </div>
             <div className="field-stack">
               <div className="field-label-row">

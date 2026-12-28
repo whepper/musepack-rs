@@ -115,6 +115,10 @@ pub enum LogDetailDto {
 pub struct GuiSettings {
     pub quality: f32,
     pub write_tags: bool,
+    /// Measure 4×-oversampled true peaks for ReplayGain peak tags and
+    /// clipping protection instead of sample peaks.
+    #[serde(default)]
+    pub true_peak: bool,
     pub cover_art: CoverArtDto,
     pub dither: DitherDto,
     pub resample: ResampleDto,
@@ -130,6 +134,7 @@ impl Default for GuiSettings {
         Self {
             quality: DEFAULT_QUALITY,
             write_tags: DEFAULT_WRITE_TAGS,
+            true_peak: false,
             cover_art: match DEFAULT_COVER_ART {
                 CoverArtMode::External => CoverArtDto::External,
                 CoverArtMode::Both => CoverArtDto::Both,
@@ -179,6 +184,7 @@ impl GuiSettings {
         Ok(ResolvedGuiSettings {
             encoding,
             write_tags: self.write_tags,
+            true_peak: self.true_peak,
             cover_art: self.cover_art.to_mode(),
             recursive: self.recursive,
             skip_existing: self.skip_existing,
@@ -192,6 +198,7 @@ impl GuiSettings {
 pub struct ResolvedGuiSettings {
     pub encoding: ResolvedEncoding,
     pub write_tags: bool,
+    pub true_peak: bool,
     pub cover_art: CoverArtMode,
     pub recursive: bool,
     pub skip_existing: bool,
@@ -206,6 +213,7 @@ impl ResolvedGuiSettings {
             quality: self.encoding.quality,
             dither: self.encoding.dither,
             resample: self.encoding.resample,
+            true_peak: self.true_peak,
         }
     }
 
@@ -219,6 +227,7 @@ impl ResolvedGuiSettings {
             quality: self.encoding.quality,
             dither: self.encoding.dither,
             resample: self.encoding.resample,
+            true_peak: self.true_peak,
         }
     }
 }
@@ -242,6 +251,7 @@ mod tests {
         let settings = GuiSettings::default();
         assert_eq!(settings.quality, 5.0);
         assert!(settings.write_tags);
+        assert!(!settings.true_peak);
         assert_eq!(settings.cover_art, CoverArtDto::Embedded);
         assert_eq!(settings.dither, DitherDto::Tpdf);
         assert_eq!(settings.resample, ResampleDto::Auto);
@@ -258,6 +268,20 @@ mod tests {
         let options = resolved.convert_options();
         assert_eq!(options.quality, 5.0);
         assert_eq!(options.cover_art, CoverArtMode::Embedded);
+        assert!(!options.true_peak);
+        assert!(!resolved.batch_options().true_peak);
+    }
+
+    #[test]
+    fn true_peak_option_reaches_single_and_batch_conversion() {
+        let settings = GuiSettings {
+            true_peak: true,
+            ..GuiSettings::default()
+        };
+        let resolved = settings.resolve().unwrap();
+        assert!(resolved.true_peak);
+        assert!(resolved.convert_options().true_peak);
+        assert!(resolved.batch_options().true_peak);
     }
 
     #[test]
