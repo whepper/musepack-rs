@@ -71,6 +71,24 @@ const fn build_modulation() -> [f32; 1024] {
 /// The 32×32 modulation matrix (frozen authoritative bit patterns).
 pub const MODULATION: [f32; 1024] = build_modulation();
 
+/// Transpose of [`MODULATION`]: `MODULATION_T[k][band]` has the same bit
+/// value as `MODULATION[band * 32 + k]`, laid out for adjacent-band SIMD.
+const fn build_modulation_t() -> [[f32; 32]; 32] {
+    let mut out = [[0.0f32; 32]; 32];
+    let mut k = 0;
+    while k < 32 {
+        let mut band = 0;
+        while band < 32 {
+            out[k][band] = MODULATION[band * 32 + k];
+            band += 1;
+        }
+        k += 1;
+    }
+    out
+}
+
+pub(super) const MODULATION_T: [[f32; 32]; 32] = build_modulation_t();
+
 /// Base prototype-window integers, transcribed from the reference
 /// `analy_filter.c` `Ci_opt[512]` initializer (pre-`Klemm`).
 pub(super) const CI_OPT_BASE: [i32; 512] = [

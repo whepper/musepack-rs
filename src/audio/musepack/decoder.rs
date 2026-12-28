@@ -267,25 +267,53 @@ impl BlockReader {
         Ok(())
     }
 
-    /// Reads one bit at absolute `pos` within the active AP payload. Positions
-    /// at or past the declared AP end read as zero (the reference bit reader's
-    /// padding); the decoder still enforces its per-frame overrun check.
-    fn ap_bit(&mut self, pos: u64) -> Result<u32, MusepackError> {
-        let byte_idx = pos >> 3;
-        if !self.ap_active || byte_idx >= self.ap_len as u64 {
+    /// Reads `count` (0..=32) bits at absolute `pos` within the active AP
+    /// payload, MSB-first. Positions at or past the declared AP end read as
+    /// zero (the reference bit reader's padding); the decoder still enforces
+    /// its per-frame overrun check.
+    ///
+    /// A field spans at most five bytes, which always fits in the bounded
+    /// chunk window including its overlap, so at most one refill is needed.
+    fn ap_bits(&mut self, pos: u64, count: u32) -> Result<u32, MusepackError> {
+        debug_assert!(count <= 32);
+        if count == 0 || !self.ap_active {
             return Ok(0);
         }
-        let byte_idx = byte_idx as usize;
-        while byte_idx >= self.ap_loaded {
+        let total_bits = (self.ap_len as u64) * 8;
+        if pos >= total_bits {
+            return Ok(0);
+        }
+        let available = ((total_bits - pos).min(u64::from(count))) as u32;
+        let first_byte = (pos >> 3) as usize;
+        let last_byte = ((pos + u64::from(available) - 1) >> 3) as usize;
+        while last_byte >= self.ap_loaded {
             self.load_next_ap_chunk()?;
         }
-        if byte_idx < self.ap_base {
+        if first_byte < self.ap_base {
             return Err(MusepackError(
                 "SV8 audio bit position moved outside the bounded window".into(),
             ));
         }
-        let byte = self.block_buf[byte_idx - self.ap_base];
-        Ok(((byte >> (7 - (pos & 7))) & 1) as u32)
+        let bit_offset = (pos & 7) as u32;
+        let bytes = ((bit_offset + available).div_ceil(8)) as usize;
+        let mut acc = 0u64;
+        for i in 0..bytes {
+            let byte_idx = first_byte + i;
+            let byte = if byte_idx < self.ap_len {
+                self.block_buf[byte_idx - self.ap_base]
+            } else {
+                0
+            };
+            acc = (acc << 8) | u64::from(byte);
+        }
+        let shift = bytes as u32 * 8 - bit_offset - available;
+        let mask = if available == 32 {
+            u32::MAX
+        } else {
+            (1u32 << available) - 1
+        };
+        let value = (acc >> shift) as u32 & mask;
+        Ok(value << (count - available))
     }
 
     /// Starts streaming the next audio (`AP`) block payload; returns `false`
@@ -357,7 +385,10 @@ pub struct MpcDecoder {
     v_l: Vec<f32>,
     v_r: Vec<f32>,
     scf: [f32; 256],
-    di: [[f32; 16]; 32],
+    /// Transposed synthesis window matrix: `di_t[j][k]` is the reference
+    /// `Di[k][j]`, laid out so the coefficients for adjacent outputs are
+    /// contiguous in the synthesis inner loop.
+    di_t: [[f32; 32]; 16],
     cnk: [[u32; 32]; 16],
 
     // Output.
@@ -414,10 +445,10 @@ impl MpcDecoder {
         }
         super::sv8::validate(&info)?;
         let channels = info.channels as usize;
-        let mut di = [[0.0f32; 16]; 32];
+        let mut di_t = [[0.0f32; 32]; 16];
         for (k, row) in DI_OPT_INT.iter().enumerate() {
             for (j, &value) in row.iter().enumerate() {
-                di[k][j] = (value as f64 / 65536.0) as f32;
+                di_t[j][k] = (value as f64 / 65536.0) as f32;
             }
         }
         let scf = build_scf();
@@ -453,7 +484,7 @@ impl MpcDecoder {
             v_l: vec![0.0; V_SIZE],
             v_r: vec![0.0; V_SIZE],
             scf,
-            di,
+            di_t,
             cnk: tables::cnk(),
             frame: vec![0.0; FRAME_LENGTH * channels],
             frame_len: 0,
@@ -516,26 +547,14 @@ impl MpcDecoder {
 
     // ---- bit reader (absolute MSB-first position) -------------------------
 
-    #[inline]
-    fn bit(&mut self, pos: u64) -> Result<u32, MusepackError> {
-        self.reader.ap_bit(pos)
-    }
-
     fn read_bits(&mut self, n: u32) -> Result<u32, MusepackError> {
-        let mut value = 0u32;
-        for _ in 0..n {
-            value = (value << 1) | self.bit(self.bit_pos)?;
-            self.bit_pos += 1;
-        }
+        let value = self.reader.ap_bits(self.bit_pos, n)?;
+        self.bit_pos += u64::from(n);
         Ok(value)
     }
 
     fn peek16(&mut self) -> Result<u32, MusepackError> {
-        let mut value = 0u32;
-        for i in 0..16 {
-            value = (value << 1) | self.bit(self.bit_pos + i)?;
-        }
-        Ok(value)
+        self.reader.ap_bits(self.bit_pos, 16)
     }
 
     fn can_dec(&mut self, can: &CanRef) -> Result<i32, MusepackError> {
@@ -970,6 +989,7 @@ impl MpcDecoder {
     }
 
     /// `mpc_decoder_requantisierung`.
+    #[allow(clippy::needless_range_loop)]
     fn requantise(&mut self) {
         let last_band = self.max_band as usize;
         for band in 0..=last_band {
@@ -983,50 +1003,103 @@ impl MpcDecoder {
             let q_r = self.q_r[band];
             let scf_l = self.scf_index_l[band];
             let scf_r = self.scf_index_r[band];
-            for n in 0..36 {
-                let group = n / 12;
-                let (yl, yr);
-                if ms {
-                    if res_l != 0 {
-                        let fac_l = cc(res_l) * self.scf[(scf_l[group] & 0xFF) as usize];
-                        if res_r != 0 {
-                            let fac_r = cc(res_r) * self.scf[(scf_r[group] & 0xFF) as usize];
-                            let tl = fac_l * q_l[n] as f32;
-                            let tr = fac_r * q_r[n] as f32;
-                            yl = tl + tr;
-                            yr = tl - tr;
-                        } else {
-                            yl = fac_l * q_l[n] as f32;
-                            yr = yl;
-                        }
-                    } else if res_r != 0 {
-                        let fac_r = cc(res_r) * self.scf[(scf_r[group] & 0xFF) as usize];
-                        yl = fac_r * q_r[n] as f32;
-                        yr = -yl;
-                    } else {
-                        yl = 0.0;
-                        yr = 0.0;
-                    }
-                } else if res_l != 0 {
-                    let fac_l = cc(res_l) * self.scf[(scf_l[group] & 0xFF) as usize];
-                    if res_r != 0 {
-                        let fac_r = cc(res_r) * self.scf[(scf_r[group] & 0xFF) as usize];
-                        yl = fac_l * q_l[n] as f32;
-                        yr = fac_r * q_r[n] as f32;
-                    } else {
-                        yl = fac_l * q_l[n] as f32;
-                        yr = 0.0;
-                    }
-                } else if res_r != 0 {
-                    let fac_r = cc(res_r) * self.scf[(scf_r[group] & 0xFF) as usize];
-                    yl = 0.0;
-                    yr = fac_r * q_r[n] as f32;
-                } else {
-                    yl = 0.0;
-                    yr = 0.0;
+
+            // The three scalefactors are constant over each 12-sample group;
+            // computing them once per group preserves every per-sample
+            // multiply's operands.
+            let mut fac_l = [0.0f32; 3];
+            let mut fac_r = [0.0f32; 3];
+            if res_l != 0 {
+                for g in 0..3 {
+                    fac_l[g] = cc(res_l) * self.scf[(scf_l[g] & 0xFF) as usize];
                 }
-                self.y_l[n][band] = yl;
-                self.y_r[n][band] = yr;
+            }
+            if res_r != 0 {
+                for g in 0..3 {
+                    fac_r[g] = cc(res_r) * self.scf[(scf_r[g] & 0xFF) as usize];
+                }
+            }
+
+            let left = res_l != 0;
+            let right = res_r != 0;
+            if ms {
+                match (left, right) {
+                    (true, true) => {
+                        for g in 0..3 {
+                            let fl = fac_l[g];
+                            let fr = fac_r[g];
+                            for n in g * 12..g * 12 + 12 {
+                                let tl = fl * q_l[n] as f32;
+                                let tr = fr * q_r[n] as f32;
+                                self.y_l[n][band] = tl + tr;
+                                self.y_r[n][band] = tl - tr;
+                            }
+                        }
+                    }
+                    (true, false) => {
+                        for g in 0..3 {
+                            let fl = fac_l[g];
+                            for n in g * 12..g * 12 + 12 {
+                                let y = fl * q_l[n] as f32;
+                                self.y_l[n][band] = y;
+                                self.y_r[n][band] = y;
+                            }
+                        }
+                    }
+                    (false, true) => {
+                        for g in 0..3 {
+                            let fr = fac_r[g];
+                            for n in g * 12..g * 12 + 12 {
+                                let y = fr * q_r[n] as f32;
+                                self.y_l[n][band] = y;
+                                self.y_r[n][band] = -y;
+                            }
+                        }
+                    }
+                    (false, false) => {
+                        for n in 0..36 {
+                            self.y_l[n][band] = 0.0;
+                            self.y_r[n][band] = 0.0;
+                        }
+                    }
+                }
+            } else {
+                match (left, right) {
+                    (true, true) => {
+                        for g in 0..3 {
+                            let fl = fac_l[g];
+                            let fr = fac_r[g];
+                            for n in g * 12..g * 12 + 12 {
+                                self.y_l[n][band] = fl * q_l[n] as f32;
+                                self.y_r[n][band] = fr * q_r[n] as f32;
+                            }
+                        }
+                    }
+                    (true, false) => {
+                        for g in 0..3 {
+                            let fl = fac_l[g];
+                            for n in g * 12..g * 12 + 12 {
+                                self.y_l[n][band] = fl * q_l[n] as f32;
+                                self.y_r[n][band] = 0.0;
+                            }
+                        }
+                    }
+                    (false, true) => {
+                        for g in 0..3 {
+                            let fr = fac_r[g];
+                            for n in g * 12..g * 12 + 12 {
+                                self.y_l[n][band] = 0.0;
+                                self.y_r[n][band] = fr * q_r[n] as f32;
+                            }
+                        }
+                    }
+                    (false, false) => {
+                        for n in 0..36 {
+                            self.y_l[n][band] = 0.0;
+                            self.y_r[n][band] = 0.0;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1040,7 +1113,7 @@ impl MpcDecoder {
             &self.y_l,
             self.channels,
             0,
-            &self.di,
+            &self.di_t,
         );
         if self.channels > 1 {
             self.v_r.copy_within(0..960, V_MEM);
@@ -1050,7 +1123,7 @@ impl MpcDecoder {
                 &self.y_r,
                 self.channels,
                 1,
-                &self.di,
+                &self.di_t,
             );
         }
     }
@@ -1308,29 +1381,65 @@ fn compute_new_v(p_sample: &[f32; 32], t: &mut [f32; 64]) {
 }
 
 /// One channel of `mpc_synthese_filter_float_internal`.
+///
+/// Four adjacent outputs are accumulated together. Each output still performs
+/// the reference's exact `j = 0..16` multiply/add chain in order; only the
+/// independent output chains are interleaved for instruction-level
+/// parallelism.
 fn synth_channel(
     out: &mut [f32],
     v: &mut [f32],
     y: &[[f32; 32]; 36],
     channels: usize,
     channel: usize,
-    di: &[[f32; 16]; 32],
+    di_t: &[[f32; 32]; 16],
 ) {
     let mut pv = V_MEM;
-    let mut t = [0f32; 64];
     for (n, samples) in y.iter().enumerate() {
         pv -= 64;
-        compute_new_v(samples, &mut t);
-        v[pv..pv + 64].copy_from_slice(&t);
+        let t: &mut [f32; 64] = (&mut v[pv..pv + 64]).try_into().unwrap();
+        compute_new_v(samples, t);
         let mut out_index = n * 32 * channels + channel;
-        for (k, row) in di.iter().enumerate() {
-            let base = pv + k;
-            let mut acc = 0f32;
+        let mut k = 0usize;
+        while k < 32 {
+            let mut a0 = 0f32;
+            let mut a1 = 0f32;
+            let mut a2 = 0f32;
+            let mut a3 = 0f32;
+            let mut a4 = 0f32;
+            let mut a5 = 0f32;
+            let mut a6 = 0f32;
+            let mut a7 = 0f32;
             for j in 0..16 {
-                acc += v[base + SYNTH_OFFSETS[j]] * row[j];
+                let start = pv + k + SYNTH_OFFSETS[j];
+                let vv = &v[start..start + 8];
+                let cc = &di_t[j][k..k + 8];
+                a0 += vv[0] * cc[0];
+                a1 += vv[1] * cc[1];
+                a2 += vv[2] * cc[2];
+                a3 += vv[3] * cc[3];
+                a4 += vv[4] * cc[4];
+                a5 += vv[5] * cc[5];
+                a6 += vv[6] * cc[6];
+                a7 += vv[7] * cc[7];
             }
-            out[out_index] = acc;
+            out[out_index] = a0;
             out_index += channels;
+            out[out_index] = a1;
+            out_index += channels;
+            out[out_index] = a2;
+            out_index += channels;
+            out[out_index] = a3;
+            out_index += channels;
+            out[out_index] = a4;
+            out_index += channels;
+            out[out_index] = a5;
+            out_index += channels;
+            out[out_index] = a6;
+            out_index += channels;
+            out[out_index] = a7;
+            out_index += channels;
+            k += 8;
         }
     }
 }
@@ -1470,5 +1579,44 @@ mod tests {
         d.bit_pos = (d.reader.ap_len as u64) * 8 + 100;
         assert_eq!(d.read_bits(32).unwrap(), 0);
         assert_eq!(d.peek16().unwrap(), 0);
+    }
+
+    fn reference_bits(data: &[u8], pos: u64, count: u32) -> u32 {
+        let mut value = 0u32;
+        for i in 0..u64::from(count) {
+            let p = pos + i;
+            let bit = if p < (data.len() as u64) * 8 {
+                u32::from((data[(p / 8) as usize] >> (7 - (p & 7))) & 1)
+            } else {
+                0
+            };
+            value = (value << 1) | bit;
+        }
+        value
+    }
+
+    #[test]
+    fn bit_reader_spans_chunk_boundaries_and_pads_at_ap_end() {
+        let len = AP_CHUNK_BYTES + 37;
+        let data: Vec<u8> = (0..len)
+            .map(|i| (i as u32).wrapping_mul(73).wrapping_add(19) as u8)
+            .collect();
+        for offset in 0..8u64 {
+            let mut reader = BlockReader::new(Box::new(std::io::Cursor::new(data.clone())));
+            reader.ap_active = true;
+            reader.ap_len = len;
+            let mut pos = (AP_CHUNK_BYTES as u64 - 4) * 8 + offset;
+            let end = (len as u64) * 8 + 64;
+            let mut widths = [16u32, 1, 7, 32, 13, 3, 16, 8].into_iter().cycle();
+            while pos < end {
+                let count = widths.next().unwrap();
+                assert_eq!(
+                    reader.ap_bits(pos, count).unwrap(),
+                    reference_bits(&data, pos, count),
+                    "offset {offset}, pos {pos}, count {count}"
+                );
+                pos += u64::from(count);
+            }
+        }
     }
 }

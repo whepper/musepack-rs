@@ -93,10 +93,38 @@ impl BitWriter {
             "BitWriter fields are at most 32 bits wide, got {count}"
         );
         let mut remaining = count;
-        while remaining > 0 {
-            remaining -= 1;
-            // `remaining` is < 32, so the shift is well defined.
-            self.write_bit((value >> remaining) & 1 == 1);
+        if remaining == 0 {
+            return;
+        }
+
+        // Top up the current partial byte first.
+        if self.partial_bits != 0 {
+            let room = 8u32 - u32::from(self.partial_bits);
+            let take = room.min(remaining);
+            let bits = (value >> (remaining - take)) & ((1u32 << take) - 1);
+            self.partial = (self.partial << take) | bits as u8;
+            self.partial_bits += take as u8;
+            self.bit_len += u64::from(take);
+            remaining -= take;
+            if self.partial_bits == 8 {
+                self.bytes.push(self.partial);
+                self.partial = 0;
+                self.partial_bits = 0;
+            }
+        }
+
+        // Emit all complete bytes in one pass instead of one bit at a time.
+        while remaining >= 8 {
+            let shift = remaining - 8;
+            self.bytes.push(((value >> shift) & 0xFF) as u8);
+            self.bit_len += 8;
+            remaining -= 8;
+        }
+
+        if remaining > 0 {
+            self.partial = (value & ((1u32 << remaining) - 1)) as u8;
+            self.partial_bits = remaining as u8;
+            self.bit_len += u64::from(remaining);
         }
     }
 

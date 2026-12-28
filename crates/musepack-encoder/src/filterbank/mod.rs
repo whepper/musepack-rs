@@ -190,7 +190,7 @@ fn analyse_constant(
         }
         let mut y = [0.0f32; 32];
         vectoring(&tables::CI_OPT, &state[base..], &mut y);
-        matrixing(max_band, &tables::MODULATION, &y, out, n, channel);
+        matrixing(max_band, &tables::MODULATION_T, &y, out, n, channel);
     }
 }
 
@@ -218,7 +218,7 @@ fn analyse_pcm(
         }
         let mut y = [0.0f32; 32];
         vectoring(&tables::CI_OPT, &state[base..], &mut y);
-        matrixing(max_band, &tables::MODULATION, &y, out, n, channel);
+        matrixing(max_band, &tables::MODULATION_T, &y, out, n, channel);
     }
 }
 
@@ -354,49 +354,50 @@ fn vectoring(ci: &[f32; 512], x: &[f32], y: &mut [f32; 32]) {
 /// left-to-right, for each band `0..=max_band`.
 fn matrixing(
     max_band: usize,
-    m: &[f32; 1024],
+    m_t: &[[f32; 32]; 32],
     y: &[f32; 32],
     out: &mut [Subband; SUBBANDS],
     n: usize,
     channel: Channel,
 ) {
-    for (band, mi) in m.chunks_exact(32).take(max_band + 1).enumerate() {
-        let value = y[0]
-            + mi[1] * y[1]
-            + mi[2] * y[2]
-            + mi[3] * y[3]
-            + mi[4] * y[4]
-            + mi[5] * y[5]
-            + mi[6] * y[6]
-            + mi[7] * y[7]
-            + mi[8] * y[8]
-            + mi[9] * y[9]
-            + mi[10] * y[10]
-            + mi[11] * y[11]
-            + mi[12] * y[12]
-            + mi[13] * y[13]
-            + mi[14] * y[14]
-            + mi[15] * y[15]
-            + mi[16] * y[16]
-            + mi[17] * y[17]
-            + mi[18] * y[18]
-            + mi[19] * y[19]
-            + mi[20] * y[20]
-            + mi[21] * y[21]
-            + mi[22] * y[22]
-            + mi[23] * y[23]
-            + mi[24] * y[24]
-            + mi[25] * y[25]
-            + mi[26] * y[26]
-            + mi[27] * y[27]
-            + mi[28] * y[28]
-            + mi[29] * y[29]
-            + mi[30] * y[30]
-            + mi[31] * y[31];
+    let bands = max_band + 1;
+    let mut band = 0usize;
+    // Four adjacent bands are independent dot products. The transposed table
+    // makes their coefficients contiguous, while each band keeps the
+    // reference's exact y[0] + sum(k=1..32) mi[k] * y[k] evaluation order.
+    while band + 4 <= bands {
+        let mut acc = [y[0]; 4];
+        for k in 1..32 {
+            let yk = y[k];
+            let c = &m_t[k][band..band + 4];
+            for j in 0..4 {
+                acc[j] += c[j] * yk;
+            }
+        }
+        match channel {
+            Channel::Left => {
+                for j in 0..4 {
+                    out[band + j].left[n] = acc[j];
+                }
+            }
+            Channel::Right => {
+                for j in 0..4 {
+                    out[band + j].right[n] = acc[j];
+                }
+            }
+        }
+        band += 4;
+    }
+    while band < bands {
+        let mut value = y[0];
+        for k in 1..32 {
+            value += m_t[k][band] * y[k];
+        }
         match channel {
             Channel::Left => out[band].left[n] = value,
             Channel::Right => out[band].right[n] = value,
         }
+        band += 1;
     }
 }
 
@@ -699,7 +700,14 @@ mod tests {
         fill_f32(&mut seed, &mut y);
         let mut out_base = [Subband::ZERO; SUBBANDS];
         let mut out_var = [Subband::ZERO; SUBBANDS];
-        matrixing(28, &tables::MODULATION, &y, &mut out_base, 0, Channel::Left);
+        matrixing(
+            28,
+            &tables::MODULATION_T,
+            &y,
+            &mut out_base,
+            0,
+            Channel::Left,
+        );
         matrixing_hoisted(28, &tables::MODULATION, &y, &mut out_var, 0, Channel::Left);
         assert_eq!(out_base, out_var, "hoisted matrixing diverged");
 
@@ -708,7 +716,14 @@ mod tests {
             15,
             72,
             || {
-                matrixing(28, &tables::MODULATION, &y, &mut out_base, 0, Channel::Left);
+                matrixing(
+                    28,
+                    &tables::MODULATION_T,
+                    &y,
+                    &mut out_base,
+                    0,
+                    Channel::Left,
+                );
                 std::hint::black_box(sink_f32(&out_base[0].left));
             },
             || {

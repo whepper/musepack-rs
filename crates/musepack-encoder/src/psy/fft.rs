@@ -11,7 +11,12 @@
 use super::math::my_atan2;
 use super::tables::{HANN_256, HANN_1024, HANN_1600, W};
 
+// These kernels are always inlined so each caller's literal transform size
+// reaches the loops. That enables constant folding and auto-vectorisation
+// without changing any butterfly, twiddle or evaluation order.
+
 /// The reference `bitrv2`; `ip` is the `ip+2` sub-array of the table.
+#[inline(always)]
 fn bitrv2(n: usize, ip: &mut [i32], a: &mut [f32]) {
     ip[0] = 0;
     let mut l = n;
@@ -68,6 +73,7 @@ fn bitrv2(n: usize, ip: &mut [i32], a: &mut [f32]) {
     }
 }
 
+#[inline(always)]
 fn cft1st(n: usize, a: &mut [f32], w: &[f32]) {
     let (mut x0r, mut x0i, mut x1r, mut x1i, mut x2r, mut x2i, mut x3r, mut x3i);
     x0r = a[0] + a[2];
@@ -174,6 +180,7 @@ fn cft1st(n: usize, a: &mut [f32], w: &[f32]) {
     }
 }
 
+#[inline(always)]
 fn cftmdl(n: usize, l: usize, a: &mut [f32], w: &[f32]) {
     let m = l << 2;
     for j in (0..l).step_by(2) {
@@ -308,6 +315,7 @@ fn cftmdl(n: usize, l: usize, a: &mut [f32], w: &[f32]) {
     }
 }
 
+#[inline(always)]
 fn cftfsub(n: usize, a: &mut [f32], w: &[f32]) {
     let mut l = 2usize;
     if n > 8 {
@@ -363,6 +371,7 @@ fn cftfsub(n: usize, a: &mut [f32], w: &[f32]) {
     }
 }
 
+#[inline(always)]
 fn rftfsub(n: usize, a: &mut [f32], nc0: usize, c: &[f32]) {
     let m = n >> 1;
     let ks = 2 * nc0 / m;
@@ -395,6 +404,7 @@ fn rftfsub(n: usize, a: &mut [f32], nc0: usize, c: &[f32]) {
 ///
 /// `ip` is the per-instance bit-reversal table; `ip[0] = 512` and `ip[1] = 512`
 /// are the frozen `nw`/`nc` values from `Generate_FFT_Tables(2048)`.
+#[inline(always)]
 pub fn rdft(n: usize, a: &mut [f32], ip: &mut [i32; 4096]) {
     if n > 4 {
         bitrv2(n, &mut ip[2..], a);
