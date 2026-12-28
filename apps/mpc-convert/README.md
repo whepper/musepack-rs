@@ -27,9 +27,11 @@ APEv2 metadata tagging (`musepack-rs::apev2`).
   `Cover Art (Front)` and can be extracted as `cover.jpg`/`cover.png`/
   `cover.webp`. Album artwork discovery reuses conventional files from the
   source directory and compares JPEG/PNG resolution against embedded artwork.
-- ReplayGain analysis (`ebur128`, true peak) writes
-  `REPLAYGAIN_TRACK_GAIN/PEAK` and `REPLAYGAIN_ALBUM_GAIN/PEAK`; `--no-loudness`
-  skips analysis. `--no-tags` keeps only the technical `ENCODER` item.
+- ReplayGain analysis (`ebur128`) writes
+  `REPLAYGAIN_TRACK_GAIN/PEAK` and `REPLAYGAIN_ALBUM_GAIN/PEAK`; peaks and
+  clipping protection use sample peaks by default, and `--true-peak` opts
+  into 4×-oversampled true-peak measurement. `--no-loudness` skips analysis.
+  `--no-tags` keeps only the technical `ENCODER` item.
 - Directory batch with recursive traversal, deterministic planning,
   collision detection, `--dry-run`, `--skip-existing`, `--jobs N` parallel
   file-level workers, structured progress, warnings and atomic no-overwrite
@@ -41,6 +43,7 @@ APEv2 metadata tagging (`musepack-rs::apev2`).
 cargo run --manifest-path apps/mpc-convert/Cargo.toml -- input.flac output.mpc
 cargo run --manifest-path apps/mpc-convert/Cargo.toml -- --quality 6 input.wav out.mpc
 cargo run --manifest-path apps/mpc-convert/Cargo.toml -- --resample auto hi-res.flac out.mpc
+cargo run --manifest-path apps/mpc-convert/Cargo.toml -- --true-peak loud.flac out.mpc
 cargo run --manifest-path apps/mpc-convert/Cargo.toml -- --cover-art both tagged.flac out.mpc
 cargo run --manifest-path apps/mpc-convert/Cargo.toml -- --dry-run album/ out/
 cargo run --manifest-path apps/mpc-convert/Cargo.toml -- --jobs 4 --skip-existing album/ out/

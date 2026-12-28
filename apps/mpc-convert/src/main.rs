@@ -24,7 +24,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "\
 Usage: mpc-convert [--quality <0..10>] [--dither tpdf|none]
                    [--resample off|auto|32000|37800|44100|48000]
-                   [--cover-art embedded|external|both] [--no-tags] [--no-loudness]
+                   [--cover-art embedded|external|both] [--true-peak]
+                   [--no-tags] [--no-loudness]
                    <input> <output.mpc>
        mpc-convert [options] [--recursive|--no-recursive] [--dry-run]
                    [--skip-existing] [--jobs N] [-v|--verbose] [-q|--quiet]
@@ -53,6 +54,8 @@ Metadata and artwork:
   --no-tags            Omit user metadata, cover art, and loudness; keep only
                        the technical ENCODER APEv2 item.
   --no-loudness        Skip ReplayGain analysis while keeping other tags.
+  --true-peak          Measure 4x-oversampled true peaks for ReplayGain peak
+                       tags and clipping protection (default: sample peak).
   --cover-art embedded|external|both
                        Embed APEv2 Cover Art (Front), write cover.jpg/png/webp
                        beside the audio, or both (default: embedded).
@@ -100,6 +103,7 @@ struct Cli {
     cover_art: CoverArtMode,
     write_tags: bool,
     write_loudness: bool,
+    true_peak: bool,
     recursive: bool,
     dry_run: bool,
     skip_existing: bool,
@@ -138,6 +142,7 @@ fn parse_cli() -> Result<Option<Cli>, CliError> {
     let mut cover_art = CoverArtMode::default();
     let mut write_tags = true;
     let mut write_loudness = true;
+    let mut true_peak = false;
     let mut recursive = true;
     let mut dry_run = false;
     let mut skip_existing = false;
@@ -221,6 +226,7 @@ fn parse_cli() -> Result<Option<Cli>, CliError> {
                 }
                 "--no-tags" => write_tags = false,
                 "--no-loudness" => write_loudness = false,
+                "--true-peak" => true_peak = true,
                 "--recursive" => recursive = true,
                 "--no-recursive" => recursive = false,
                 "--dry-run" => dry_run = true,
@@ -329,6 +335,7 @@ fn parse_cli() -> Result<Option<Cli>, CliError> {
         cover_art,
         write_tags,
         write_loudness,
+        true_peak,
         recursive,
         dry_run,
         skip_existing,
@@ -500,6 +507,7 @@ fn run_single(cli: &Cli) -> Result<ExitCode, CliError> {
         quality: cli.quality,
         dither: cli.dither,
         resample: cli.resample,
+        true_peak: cli.true_peak,
     };
     let result = convert_file_with_options_and_loudness(
         &input_path,
@@ -673,6 +681,7 @@ fn run_batch(cli: &Cli) -> Result<ExitCode, CliError> {
             quality: cli.quality,
             dither: cli.dither,
             resample: cli.resample,
+            true_peak: cli.true_peak,
         };
         let execution = execute_plan_with_options_events_cancel_and_loudness(
             &plan,
@@ -710,6 +719,7 @@ fn run_batch(cli: &Cli) -> Result<ExitCode, CliError> {
         quality: cli.quality,
         dither: cli.dither,
         resample: cli.resample,
+        true_peak: cli.true_peak,
     };
     let mut display = cli_progress::ProgressDisplay::new(cli.quiet, cli.verbose);
     let execution = execute_plan_with_options_events_cancel_and_loudness(

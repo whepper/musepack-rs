@@ -378,6 +378,9 @@ pub struct BatchOptions {
     pub dither: DitherMode,
     /// Resampling policy.
     pub resample: ResampleMode,
+    /// Measure 4×-oversampled true peaks for ReplayGain peak tags and
+    /// clipping protection instead of sample peaks (default `false`).
+    pub true_peak: bool,
 }
 
 impl Default for BatchOptions {
@@ -391,6 +394,7 @@ impl Default for BatchOptions {
             quality: crate::DEFAULT_QUALITY,
             dither: DitherMode::default(),
             resample: ResampleMode::default(),
+            true_peak: false,
         }
     }
 }
@@ -628,6 +632,7 @@ where
                 &members,
                 jobs,
                 options.resample,
+                options.true_peak,
                 |relative, outcome| {
                     loudness_completed += 1;
                     progress(ProgressEvent::LoudnessFinished {
@@ -992,6 +997,7 @@ fn execute_entry(
         options.quality,
         options.dither,
         options.resample,
+        options.true_peak,
     ) {
         Ok((summary, tags)) => BatchFileResult {
             relative_input: entry.relative_input.clone(),

@@ -189,6 +189,9 @@ pub struct ConvertOptions {
     pub dither: DitherMode,
     /// Resampling policy.
     pub resample: ResampleMode,
+    /// Measure 4×-oversampled true peaks for ReplayGain peak tags and
+    /// clipping protection instead of sample peaks (default `false`).
+    pub true_peak: bool,
 }
 
 impl Default for ConvertOptions {
@@ -199,6 +202,7 @@ impl Default for ConvertOptions {
             quality: DEFAULT_QUALITY,
             dither: DitherMode::default(),
             resample: ResampleMode::default(),
+            true_peak: false,
         }
     }
 }
@@ -500,22 +504,19 @@ pub fn convert_file_with_options_and_loudness(
         }
     }
 
-    let loudness = if interesting && write_loudness {
-        Some(loudness::analyze_single(input, options.resample))
-    } else {
-        None
-    };
     let (summary, diagnostics) = convert_inner(
         input,
         output,
         options.write_tags,
         embed,
         conversion_cover,
-        loudness.as_ref(),
+        None,
         options.quality,
         options.dither,
         options.resample,
         options.write_tags && write_loudness,
+        interesting && write_loudness,
+        options.true_peak,
     )?;
     let mut reports = Vec::new();
     if let Some((file_name, bytes)) = external {
@@ -537,6 +538,7 @@ pub(crate) fn convert_file_resolved(
     quality: f32,
     dither: DitherMode,
     resample: ResampleMode,
+    true_peak: bool,
 ) -> Result<(ConversionSummary, TagDiagnostics), ConvertError> {
     validate_quality(quality)?;
     convert_inner(
@@ -550,6 +552,8 @@ pub(crate) fn convert_file_resolved(
         dither,
         resample,
         write_loudness,
+        false,
+        true_peak,
     )
 }
 
@@ -572,6 +576,8 @@ fn convert_inner(
     dither: DitherMode,
     resample: ResampleMode,
     loudness_written: bool,
+    analyze_live: bool,
+    true_peak: bool,
 ) -> Result<(ConversionSummary, TagDiagnostics), ConvertError> {
     let paths = output::resolve_paths(input, output)?;
     let mut source = audio::AudioSource::open(&paths.input, resample)?;
@@ -608,6 +614,21 @@ fn convert_inner(
     let mut quantized = Vec::new();
     let mut pcm: Vec<i32> = Vec::new();
     let channels = properties.channels as usize;
+    let relative = paths
+        .input
+        .file_name()
+        .map_or_else(|| paths.input.clone(), PathBuf::from);
+    // Single-file conversion analyzes loudness from the same decoded/resampled
+    // stream the encoder receives, on a bounded worker so the analysis overlaps
+    // decoding and encoding without changing the tag values or warnings.
+    let mut live_loudness = analyze_live.then(|| {
+        loudness::LiveLoudnessHandle::start(
+            properties.channels,
+            properties.sample_rate,
+            true_peak,
+            relative,
+        )
+    });
 
     loop {
         if !source.next_pcm(&mut decoded)? {
@@ -616,9 +637,15 @@ fn convert_inner(
         if let Some(stream) = resampler.as_mut() {
             resampled.clear();
             stream.push(&decoded, &mut resampled)?;
+            if let Some(live) = live_loudness.as_mut() {
+                live.add_frames(&resampled);
+            }
             quantizer.reduce(&resampled, &mut quantized);
             pcm.extend_from_slice(&quantized);
         } else {
+            if let Some(live) = live_loudness.as_mut() {
+                live.add_frames(&decoded);
+            }
             quantizer.reduce(&decoded, &mut quantized);
             pcm.extend_from_slice(&quantized);
         }
@@ -626,12 +653,18 @@ fn convert_inner(
     if let Some(stream) = resampler.as_mut() {
         resampled.clear();
         stream.flush(&mut resampled)?;
+        if let Some(live) = live_loudness.as_mut() {
+            live.add_frames(&resampled);
+        }
         quantizer.reduce(&resampled, &mut quantized);
         pcm.extend_from_slice(&quantized);
     }
     source.verify()?;
 
-    let audio_bytes = encoder.encode_s32(&pcm).map_err(ConvertError::Encoder)?;
+    let encoded = encoder.encode_s32(&pcm).map_err(ConvertError::Encoder);
+    let live_result = live_loudness.map(loudness::LiveLoudnessHandle::finish);
+    let loudness = live_result.as_ref().or(loudness);
+    let audio_bytes = encoded?;
 
     let (tag_bytes, mut diagnostics) = build_tags(
         &paths.input,

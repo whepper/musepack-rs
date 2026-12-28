@@ -464,6 +464,41 @@ fn loudness_writes_replaygain_tags_and_no_loudness_skips_them() {
 }
 
 #[test]
+fn sample_peak_is_the_default_and_true_peak_is_opt_in() {
+    let dir = TempDir::new("peak-mode");
+    let input = fixture("loud-tone-48k-16.flac");
+    let sample_out = dir.path.join("sample.mpc");
+    let true_out = dir.path.join("true.mpc");
+    convert_file_with_options(&input, &sample_out, &ConvertOptions::default()).unwrap();
+    convert_file_with_options(
+        &input,
+        &true_out,
+        &ConvertOptions {
+            true_peak: true,
+            ..ConvertOptions::default()
+        },
+    )
+    .unwrap();
+
+    let peak = |path: &Path| {
+        let bytes = fs::read(path).unwrap();
+        let tags = apev2::read_tags(&mut std::io::Cursor::new(&bytes)).unwrap();
+        tags.into_iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("REPLAYGAIN_TRACK_PEAK"))
+            .map(|(_, value)| value)
+            .expect("ReplayGain peak tag")
+    };
+    let sample_peak = peak(&sample_out);
+    let true_peak = peak(&true_out);
+    assert_eq!(sample_peak, "0.125000");
+    assert_eq!(true_peak, "0.125100");
+    assert!(
+        true_peak.parse::<f64>().unwrap() > sample_peak.parse::<f64>().unwrap(),
+        "sample {sample_peak}, true {true_peak}"
+    );
+}
+
+#[test]
 fn existing_output_is_never_overwritten() {
     let dir = TempDir::new("no-overwrite");
     let out = dir.path.join("existing.mpc");
